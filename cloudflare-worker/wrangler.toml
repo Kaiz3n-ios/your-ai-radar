@@ -1,0 +1,22 @@
+name = "airadar-referral-bot"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+# Free plan: 100,000 requests/day, no credit card required.
+# Create the KV namespace first:
+#   npx wrangler kv namespace create REFERRAL_KV
+# then paste the returned id below.
+[[kv_namespaces]]
+binding = "REFERRAL_KV"
+id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"
+
+[vars]
+TARGET_CHANNEL_USERNAME = "@YourAIChannel"
+REQUIRED_INVITES = "3"
+VAULT_REWARD_TITLE = "The Ultimate Free AI Vault (132 tools)"
+VAULT_REWARD_URL = "https://your-username.github.io/ai-vault/"
+
+# Keep secrets OUT of this file — set them with:
+#   npx wrangler secret put BOT_TOKEN
+#   npx wrangler secret put WEBHOOK_SECRET
+#   npx wrangler secret put TARGET_CHANNEL_ID

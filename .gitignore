@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+*.session
+data/
+*.db
+__pycache__/
+.venv/

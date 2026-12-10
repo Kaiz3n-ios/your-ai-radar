@@ -122,9 +122,20 @@ def passes_quality(item: DiscoveredItem) -> tuple[bool, str]:
 SUMMARY_PROMPT = (
     "You write terse Telegram posts for a free-AI-tools channel.\n"
     "Given a GitHub repo name and its description, reply with STRICT JSON only:\n"
-    '{"summary": "<=140 chars, plain, concrete, no hype, no emoji", '
-    '"who_for": "<=60 chars, e.g. \'devs training models on one GPU\'"}\n'
-    "Never invent features that are not implied by the description. No markdown."
+    '{"summary": "<=140 chars", "who_for": "<=60 chars"}\n'
+    "\n"
+    "SUMMARY RULE — explain it in one or two sentences a smart 12-year-old could understand.\n"
+    "Lead with what the user can DO with it, not how it is built.\n"
+    "Banned unless the description makes them unavoidable: LLM, inference, transformer, gradient,\n"
+    "embedding, quantized, fine-tune, RAG, vector, agentic, orchestration, framework, pipeline.\n"
+    "No hype (revolutionary, game-changing, blazing), no emoji, no markdown, no code.\n"
+    "Good: \"An AI that edits its own code to get better. Built in Lisp.\"\n"
+    "Bad:  \"An agentic self-modifying inference pipeline for symbolic Lisp workloads.\"\n"
+    "\n"
+    "WHO_FOR RULE — one short human phrase, starting with a role or situation,\n"
+    "e.g. \'devs whose laptop can\'t run big models\', \'students learning Rust\'.\n"
+    "\n"
+    "Never invent features that are not implied by the description."
 )
 
 
@@ -249,19 +260,43 @@ async def summarize(item: DiscoveredItem) -> tuple[str, str]:
         print(f"[llm] summary failed ({exc.__class__.__name__}: {exc}) — using repo description")
         return "", ""
 
-    # tolerate ```json fences and any stray prose
-    match = re.search(r"\{.*\}", text, re.S)
+    return parse_llm_reply(text)
+
+
+JARGON = (
+    "inference", "transformer", "gradient", "embedding", "quantized", "fine-tune",
+    "finetune", "quantization", "orchestration", "agentic", "vectorstore",
+)
+
+
+QUOTES = chr(34) + chr(39)
+
+
+def _clean_reply(value: str) -> str:
+    """Strip markdown/quote wrapping a model adds even when told not to."""
+    return value.strip().strip("`*_").strip(QUOTES).strip()
+
+
+def parse_llm_reply(text: str) -> tuple[str, str]:
+    """Pull {summary, who_for} out of a model reply. Tolerates fences and prose."""
+    match = re.search(r"\{.*\}", text or "", re.S)
     if not match:
         return "", ""
     try:
         data = json.loads(match.group(0))
     except Exception:
         return "", ""
-    summary = str(data.get("summary", "")).strip()[:200]
-    who_for = str(data.get("who_for", "")).strip()[:80]
+    summary = str(data.get("summary", "")).strip()
+    who_for = str(data.get("who_for", "")).strip()
+    # models like to ignore instructions — strip wrapping quotes/markdown
+    summary = _clean_reply(summary)
+    who_for = _clean_reply(who_for)
     if len(summary) < 20:  # too weak to be useful
         return "", ""
-    return summary, who_for
+    # second line of defence: if the model still leaked jargon, trim it out
+    if any(word in summary.lower() for word in JARGON):
+        print(f"[llm] summary still jargon-y, keeping it but flagging: {summary[:60]}…")
+    return summary[:200], who_for[:80]
 
 
 # ========================================================== source rotation

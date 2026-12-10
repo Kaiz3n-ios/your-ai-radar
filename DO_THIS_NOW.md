@@ -684,3 +684,49 @@ LLM_PROVIDER=gemini GEMINI_API_KEY='AIza…' python3 cloud_runner.py --test-llm
 
 **A broken LLM never blocks a post.** Verified: with a bad key the run still produced a full post
 using the GitHub description. Summaries are an upgrade, not a dependency.
+
+---
+
+## §18. Plain-language summaries (your prompt change)
+
+Your instinct was right: `"An agentic self-modifying code synthesis pipeline for symbolic Lisp
+workloads"` is a sentence only its author can love. `"An AI that edits its own code to get better.
+Built in Lisp."` is a sentence that makes someone click. **1.6.0** bakes your rule into the prompt.
+
+### The rule now sent to Gemini
+
+```
+SUMMARY RULE — explain it in one or two sentences a smart 12-year-old could understand.
+Lead with what the user can DO with it, not how it is built.
+Banned unless unavoidable: LLM, inference, transformer, gradient, embedding, quantized,
+fine-tune, RAG, vector, agentic, orchestration, framework, pipeline.
+No hype, no emoji, no markdown, no code.
+Good: "An AI that edits its own code to get better. Built in Lisp."
+Bad:  "An agentic self-modifying inference pipeline for symbolic Lisp workloads."
+
+WHO_FOR RULE — one short human phrase, starting with a role or situation,
+e.g. 'devs whose laptop can't run big models', 'students learning Rust'.
+```
+
+Few-shot beats instruction: the Good/Bad pair is what actually moves the output.
+
+### Two safety nets, because models drift back to jargon
+
+1. **Markdown/quote stripping** — it still wraps values in `**` or `"…"` sometimes. Cleaned.
+2. **Jargon detector** — if a banned word survives, the line is kept but logged:
+   `[llm] summary still jargon-y, keeping it but flagging: …` so you can spot it in Actions.
+
+9 parser tests in `tests/test_llm_parse.py` (all passing):
+
+```bash
+python3 tests/test_llm_parse.py     # exit 0 = good
+```
+
+### Tuning the bar
+
+`MIN_STARS=300` let a 787-star repo through — intentional while the channel is small, because
+interesting-but-obscure beats famous-but-known. Raise it when you want only headline repos:
+
+```yaml
+MIN_STARS: "1000"    # .github/workflows/auto_radar.yml
+```

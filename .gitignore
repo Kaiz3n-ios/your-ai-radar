@@ -1,8 +1,36 @@
+# ==========================================================
+#  NEVER COMMIT THESE — your bot token lives in .env
+# ==========================================================
 .env
 .env.*
 !.env.example
 *.session
+*.session-journal
+secrets*.txt
+
+# Runtime data (referral counts, seen repos, drafts)
 data/
 *.db
+*.db-journal
+data/seen_cloud.json
+
+# Python
 __pycache__/
+*.py[cod]
 .venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Cloudflare local state
+cloudflare-worker/.wrangler/
+cloudflare-worker/node_modules/
+
+# tmux logs
+*.log

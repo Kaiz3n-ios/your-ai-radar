@@ -1,16 +1,19 @@
 name: 24/7 Auto AI Repo Radar (Free Cloud Cron)
 
+# 3 posts/day at 07:00 / 13:00 / 19:00 East Africa Time (UTC+3), plus a Sunday digest.
+# GitHub cron is UTC. If you move timezones, shift these numbers.
 on:
   schedule:
-    # Runs automatically every 4 hours on GitHub's servers (even when your PC is off!)
-    - cron: "15 */4 * * *"
-  workflow_dispatch: # Lets you also click "Run workflow" manually on GitHub anytime!
+    - cron: "0 4,10,16 * * *"    # 07:00, 13:00, 19:00 EAT — 3 posts/day
+    - cron: "0 17 * * 0"         # Sundays 20:00 EAT — weekly digest
+  workflow_dispatch:             # manual "Run workflow" button
 
+# Needed so the job can commit the dedupe + history files back to the repo
 permissions:
   contents: write
 
 jobs:
-  post-trending-ai-repos:
+  radar:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -24,7 +27,19 @@ jobs:
       - name: Install lightweight scraper dependencies
         run: pip install httpx beautifulsoup4
 
-      - name: Scrape & Publish Fresh AI Repo to Telegram
+      # ---------------------------------------------------------------- digest
+      - name: Post weekly digest (Sundays only)
+        if: github.event.schedule == '0 17 * * 0'
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_USERNAME: ${{ secrets.BOT_USERNAME }}
+          TARGET_CHANNEL_ID: ${{ secrets.TARGET_CHANNEL_ID }}
+          TARGET_CHANNEL_USERNAME: ${{ secrets.TARGET_CHANNEL_USERNAME }}
+        run: python cloud_runner.py --digest
+
+      # ------------------------------------------------------------- daily post
+      - name: Scrape & publish one fresh AI repo
+        if: github.event.schedule != '0 17 * * 0'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           BOT_USERNAME: ${{ secrets.BOT_USERNAME }}
@@ -32,13 +47,27 @@ jobs:
           TARGET_CHANNEL_USERNAME: ${{ secrets.TARGET_CHANNEL_USERNAME }}
           AFFILIATE_BUTTON_TEXT: ${{ secrets.AFFILIATE_BUTTON_TEXT }}
           AFFILIATE_URL: ${{ secrets.AFFILIATE_URL }}
+          # Built-in token: raises GitHub API limit 60/hr -> 5,000/hr (README checks)
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional free-tier LLM summaries — set these secrets to enable, delete to disable
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Quality gate tuning
+          MIN_STARS: "300"
+          MIN_STARS_HN: "40"
           MAX_POSTS_PER_RUN: "1"
         run: python cloud_runner.py
 
-      - name: Save deduplication history back to repo
+      # -------------------------------------------------- keep state in the repo
+      - name: Save dedupe + history back to repo
         run: |
           git config user.name "ai-radar-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/seen_cloud.json || true
-          git diff --staged --quiet || git commit -m "chore: update seen AI repos"
-          git push
+          git add data/seen_cloud.json data/history_cloud.json || true
+          if git diff --staged --quiet; then
+            echo "no state change to commit"
+          else
+            git commit -m "chore(state): update seen repos + post history"
+            git push
+          fi

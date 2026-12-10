@@ -46,6 +46,20 @@ class Settings:
     affiliate_button_text: str = os.getenv("AFFILIATE_BUTTON_TEXT", "").strip()
     affiliate_url: str = os.getenv("AFFILIATE_URL", "").strip()
 
+    @property
+    def affiliate_enabled(self) -> bool:
+        """False when the affiliate URL is empty or still a template placeholder.
+
+        This is what stops a dead `example.com/?ref=your_id` button from ever
+        being attached to a real channel post.
+        """
+        url = self.affiliate_url.strip().lower()
+        if not url or not self.affiliate_button_text.strip():
+            return False
+        if any(bad in url for bad in ("example.com", "your_id", "your-id", "yoursite", "affiliate_link")):
+            return False
+        return url.startswith(("http://", "https://", "tg://"))
+
     tg_api_id: int = int(os.getenv("TG_API_ID", "0") or "0")
     tg_api_hash: str = os.getenv("TG_API_HASH", "").strip()
     watch_groups: list[str] = field(

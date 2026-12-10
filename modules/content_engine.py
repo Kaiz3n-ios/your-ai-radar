@@ -1,4 +1,5 @@
 import html
+import os
 import re
 from dataclasses import dataclass
 import httpx
@@ -23,6 +24,25 @@ class DiscoveredItem:
     stars: str
     language: str
     stars_today: str = ""
+    stars_int: int = 0          # numeric stars (or HN points) — used by the quality filter
+    summary: str = ""           # LLM-written 1-2 lines (optional)
+    who_for: str = ""           # LLM-written "who it's for" tag (optional)
+
+
+
+def _gh_headers() -> dict:
+    """GitHub API headers; uses GITHUB_TOKEN when present (60/hr -> 5,000/hr)."""
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "AIRadarBot/1.0"}
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _stars_to_int(text: str) -> int:
+    """'15,187' -> 15187, 'N/A' -> 0. Used for the quality filter."""
+    digits = re.sub(r"[^0-9]", "", str(text or ""))
+    return int(digits) if digits else 0
 
 
 def _matches_ai_niche(text: str) -> bool:
@@ -101,7 +121,7 @@ async def fetch_fresh_github_ai_repos(limit: int = 5) -> list[DiscoveredItem]:
         "?q=(llm+OR+ai-agent+OR+mcp+OR+rag+OR+local-ai)+stars:>80"
         "&sort=updated&order=desc&per_page=15"
     )
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "AIRadarBot/1.0"}
+    headers = _gh_headers()
     items: list[DiscoveredItem] = []
 
     async with httpx.AsyncClient(timeout=20.0) as client:
@@ -126,6 +146,7 @@ async def fetch_fresh_github_ai_repos(limit: int = 5) -> list[DiscoveredItem]:
                 url=url,
                 stars=stars,
                 language=lang,
+                stars_int=int(repo.get("stargazers_count", 0) or 0),
             )
         )
         if len(items) >= limit:
@@ -169,6 +190,7 @@ async def fetch_hackernews_ai_gems(limit: int = 4) -> list[DiscoveredItem]:
                 url=story_url,
                 stars=f"{points} pts",
                 language="Show HN Launch",
+                stars_int=int(points or 0),
             )
         )
         if len(items) >= limit:
@@ -180,9 +202,13 @@ async def fetch_hackernews_ai_gems(limit: int = 4) -> list[DiscoveredItem]:
 def format_telegram_post(item: DiscoveredItem, channel_username: str) -> str:
     """
     Formats a discovered repo or AI tool into a clean, high-retention Telegram HTML post.
+    Uses an LLM summary when available, otherwise the repo description.
+    Rotates the footer CTA (1 in 3 posts asks for a forward) so it doesn't become wallpaper.
     """
     safe_title = html.escape(item.title)
-    safe_desc = html.escape(item.description)
+    body = item.summary or item.description
+    safe_desc = html.escape(body)
+    safe_who = html.escape(item.who_for)
     safe_lang = html.escape(item.language)
     safe_stars = html.escape(item.stars)
     safe_channel = html.escape(channel_username)
@@ -197,12 +223,23 @@ def format_telegram_post(item: DiscoveredItem, channel_username: str) -> str:
         badge = "🚀 <b>NEW DEV TOOL / SHOW HN</b>"
         stats_line = f"📈 <b>Traction:</b> {safe_stars}  |  🏷 <b>Type:</b> {safe_lang}"
 
+    who_line = f"👤 <b>Who it's for:</b> {safe_who}\n\n" if safe_who else ""
+
+    # Rotate the CTA deterministically per item so it varies but never repeats randomly
+    cta_options = [
+        f"🧠 <i>Daily Free AI Repos &amp; Dev Tips → {safe_channel}</i>",
+        f"🧠 <i>Daily Free AI Repos → {safe_channel}</i>\n📤 <i>Forward to a dev friend who'd use this</i>",
+        f"🧠 <i>More free AI tools daily → {safe_channel}</i>",
+    ]
+    footer = cta_options[sum(map(ord, item.item_key)) % len(cta_options)]
+
     return (
         f"{badge}\n\n"
         f"📦 <b><a href=\"{html.escape(item.url)}\">{safe_title}</a></b>\n\n"
         f"💡 <b>What it does:</b>\n{safe_desc}\n\n"
+        f"{who_line}"
         f"{stats_line}\n\n"
         f"🔗 <b>Repo / Link:</b> {html.escape(item.url)}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"🧠 <i>Daily Free AI Repos &amp; Dev Tips → {safe_channel}</i>"
+        f"{footer}"
     )

@@ -32,8 +32,10 @@ def build_post_keyboard(repo_url: str, bot_username: str = "") -> InlineKeyboard
     2. Viral Vault Hook (drives channel readers into the Referral Bot!)
     3. Optional Monetization / Affiliate CTA button
     """
+    share_url = f"https://t.me/share/url?url={repo_url}"
     rows = [
         [InlineKeyboardButton(text="📂 Open Repo / Tool", url=repo_url)],
+        [InlineKeyboardButton(text="📤 Share", url=share_url)],
     ]
     if bot_username:
         rows.append(
@@ -44,7 +46,7 @@ def build_post_keyboard(repo_url: str, bot_username: str = "") -> InlineKeyboard
                 )
             ]
         )
-    if settings.affiliate_button_text and settings.affiliate_url:
+    if settings.affiliate_enabled:
         rows.append(
             [
                 InlineKeyboardButton(

@@ -4,6 +4,8 @@ An all-in-one, ban-safe growth & monetization engine built for an **AI tips, fre
 
 Force-adding members burns money on SIMs/proxies and gets channels shadowbanned. This suite instead combines **3 organic engines** — and since your own PC isn't online 24/7, Engines 1 & 2 are designed to run **on GitHub's and Cloudflare's free servers** while your antiX laptop is switched off.
 
+> **Live already?** Go to [`LAUNCH_KIT.md`](LAUNCH_KIT.md) — bio, pinned post, referral test, first 7 days, monetization triggers.
+
 > **New here?** Read [`DEPLOY_FREE_24_7.md`](DEPLOY_FREE_24_7.md) — the step-by-step cloud setup (GitHub Actions + Cloudflare Workers, no credit card).
 
 ---

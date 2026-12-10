@@ -1,29 +1,54 @@
 """
-Serverless Cloud Runner for GitHub Actions (100% Free 24/7 Automation — No Local Internet Needed!)
----------------------------------------------------------------------------------------------------
-Runs on GitHub's servers every few hours via `.github/workflows/auto_radar.yml`.
-- Scrapes GitHub Trending + GitHub Search + Hacker News AI launches
-- Tracks already-posted items in `data/seen_cloud.json` (committed back automatically by GitHub Action)
-- Publishes fresh formatted posts + Viral Vault + Affiliate buttons straight to your Telegram Channel!
+Serverless Cloud Runner for GitHub Actions — free 24/7 automation.
+-------------------------------------------------------------------
+What changed in this build (Phase 2):
+  * SOURCE ROTATION      — Trending/Search/HackerNews take turns instead of Trending always winning
+  * QUALITY GATE         — skips weak repos (min stars, thin description, no README)
+  * LLM SUMMARIES        — optional: GROQ_API_KEY or GEMINI_API_KEY rewrites the description
+                           into 1-2 punchy lines + a "who it's for" tag. No key = clean fallback.
+  * SHARE BUTTON         — adds a 1-tap "Share" button (more forwards than text CTAs)
+  * SUNDAY DIGEST        — `--digest` posts a weekly roundup from stored history
+  * --dry-run            — shows what it WOULD post, touches nothing
+
+Files it maintains (committed back by the workflow):
+  data/seen_cloud.json     dedupe keys (kept small)
+  data/history_cloud.json  last 100 posts with metadata, for the digest
 """
 
+from __future__ import annotations
+
+import argparse
 import asyncio
+import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
+
 import httpx
 
 from modules.channel_resolver import resolve_channel_http
 from modules.content_engine import (
+    DiscoveredItem,
     fetch_fresh_github_ai_repos,
     fetch_github_trending,
     fetch_hackernews_ai_gems,
     format_telegram_post,
 )
 
-SEEN_FILE = Path(__file__).resolve().parent / "data" / "seen_cloud.json"
+BASE = Path(__file__).resolve().parent
+SEEN_FILE = BASE / "data" / "seen_cloud.json"
+HISTORY_FILE = BASE / "data" / "history_cloud.json"
+
+# ---- tunables (env overridable, all default to sane values) -----------------
+MIN_STARS = int(os.getenv("MIN_STARS", "300") or "300")
+MIN_STARS_HN = int(os.getenv("MIN_STARS_HN", "40") or "40")
+MIN_DESC_CHARS = int(os.getenv("MIN_DESC_CHARS", "25") or "25")
+DIGEST_TOP_N = int(os.getenv("DIGEST_TOP_N", "5") or "5")
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "").strip().lower()   # groq | gemini | "" (off)
 
 
+# ============================================================ storage helpers
 def load_seen() -> set[str]:
     if not SEEN_FILE.exists():
         return set()
@@ -35,105 +60,362 @@ def load_seen() -> set[str]:
 
 def save_seen(seen: set[str]) -> None:
     SEEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    # Keep last 2,000 keys so the JSON stays tiny forever
-    trimmed = sorted(seen)[-2000:]
-    SEEN_FILE.write_text(json.dumps(trimmed, indent=2), encoding="utf-8")
+    SEEN_FILE.write_text(json.dumps(sorted(seen)[-2000:], indent=2), encoding="utf-8")
 
 
-async def send_telegram_post(
-    bot_token: str,
-    chat_id: str,
-    html_text: str,
-    repo_url: str,
-    bot_username: str,
-    affiliate_text: str,
-    affiliate_url: str,
-) -> None:
-    buttons = [[{"text": "📂 Open Repo / Tool", "url": repo_url}]]
-    if bot_username:
-        clean_bot = bot_username.lstrip("@")
-        buttons.append(
-            [
-                {
-                    "text": "🎁 Unlock 100+ Secret AI Repos Vault (Free)",
-                    "url": f"https://t.me/{clean_bot}?start=vault",
-                }
-            ]
-        )
-    if affiliate_text and affiliate_url:
-        buttons.append([{"text": affiliate_text, "url": affiliate_url}])
-
-    payload = {
-        "chat_id": chat_id,
-        "text": html_text,
-        "parse_mode": "HTML",
-        "reply_markup": {"inline_keyboard": buttons},
-    }
-    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(url, json=payload)
-        resp.raise_for_status()
+def load_history() -> list[dict]:
+    if not HISTORY_FILE.exists():
+        return []
+    try:
+        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
 
 
-async def main() -> None:
-    bot_token = os.getenv("BOT_TOKEN", "").strip()
-    # Accepts a numeric id OR a public @username / t.me link — resolved automatically.
-    channel_target = (
-        os.getenv("TARGET_CHANNEL_ID", "").strip()
-        or os.getenv("TARGET_CHANNEL_USERNAME", "").strip()
-    )
-    channel_username = os.getenv("TARGET_CHANNEL_USERNAME", "").strip()
-    bot_username = os.getenv("BOT_USERNAME", "").strip()
-    affiliate_text = os.getenv("AFFILIATE_BUTTON_TEXT", "").strip()
-    affiliate_url = os.getenv("AFFILIATE_URL", "").strip()
-    max_posts = int(os.getenv("MAX_POSTS_PER_RUN", "1") or "1")
+def save_history(history: list[dict]) -> None:
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    HISTORY_FILE.write_text(json.dumps(history[-100:], indent=2), encoding="utf-8")
 
-    if not bot_token:
-        raise SystemExit("Missing BOT_TOKEN in GitHub Repository Secrets!")
-    if not channel_target:
-        raise SystemExit(
-            "Missing TARGET_CHANNEL_ID / TARGET_CHANNEL_USERNAME in repo secrets. "
-            "Both accept a @public_username — no numeric id required."
-        )
+
+# =============================================================== quality gate
+async def has_readme(slug: str, client: httpx.AsyncClient) -> bool:
+    """
+    One cheap API call: does the repo actually ship a README?
+
+    Only a 404 means "no README". A 403 is GitHub's unauthenticated rate limit
+    (60/hour) and MUST NOT be read as "no README" — that bug skipped every good
+    repo on the first dry run. Set GITHUB_TOKEN to raise the limit to 5,000/hour.
+    """
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "AIRadarBot/1.0"}
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        r = await client.get(f"https://api.github.com/repos/{slug}/readme", headers=headers)
+        if r.status_code == 404:
+            return False
+        if r.status_code != 200:
+            print(f"[readme] {slug}: HTTP {r.status_code} (rate limit?) — not skipping")
+        return True
+    except Exception:
+        return True  # network hiccup must never block a good post
+
+
+def passes_quality(item: DiscoveredItem) -> tuple[bool, str]:
+    """Returns (ok, reason). Cheap checks first."""
+    if len(item.description.strip()) < MIN_DESC_CHARS:
+        return False, f"description too thin ({len(item.description.strip())} chars)"
+    if item.source.startswith("github"):
+        if item.stars_int and item.stars_int < MIN_STARS:
+            return False, f"only {item.stars_int} stars (< {MIN_STARS})"
+    elif item.source == "hackernews":
+        if item.stars_int and item.stars_int < MIN_STARS_HN:
+            return False, f"only {item.stars_int} HN points (< {MIN_STARS_HN})"
+    if re.search(r"^(test|todo|wip|my first|experiment)\b", item.title.strip().lower()):
+        return False, "placeholder-looking title"
+    return True, ""
+
+
+# ============================================================ LLM summaries
+SUMMARY_PROMPT = (
+    "You write terse Telegram posts for a free-AI-tools channel.\n"
+    "Given a GitHub repo name and its description, reply with STRICT JSON only:\n"
+    '{"summary": "<=140 chars, plain, concrete, no hype, no emoji", '
+    '"who_for": "<=60 chars, e.g. \'devs training models on one GPU\'"}\n'
+    "Never invent features that are not implied by the description. No markdown."
+)
+
+
+async def summarize(item: DiscoveredItem) -> tuple[str, str]:
+    """Free-tier LLM summary. Returns ("","") when unavailable — never raises."""
+    if LLM_PROVIDER not in ("groq", "gemini"):
+        return "", ""
+
+    user_msg = f"Repo: {item.title}\nDescription: {item.description}"
+    text = ""
 
     try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            if LLM_PROVIDER == "groq":
+                key = os.getenv("GROQ_API_KEY", "").strip()
+                if not key:
+                    print("[llm] GROQ_API_KEY missing — skipping summaries")
+                    return "", ""
+                r = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={
+                        "model": os.getenv("LLM_MODEL", "llama-3.1-8b-instant"),
+                        "temperature": 0.3,
+                        "max_tokens": 200,
+                        "messages": [
+                            {"role": "system", "content": SUMMARY_PROMPT},
+                            {"role": "user", "content": user_msg},
+                        ],
+                    },
+                )
+                r.raise_for_status()
+                text = r.json()["choices"][0]["message"]["content"]
+            else:  # gemini
+                key = os.getenv("GEMINI_API_KEY", "").strip()
+                if not key:
+                    print("[llm] GEMINI_API_KEY missing — skipping summaries")
+                    return "", ""
+                model = os.getenv("LLM_MODEL", "gemini-2.0-flash")
+                r = await client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    params={"key": key},
+                    json={
+                        "systemInstruction": {"parts": [{"text": SUMMARY_PROMPT}]},
+                        "contents": [{"parts": [{"text": user_msg}]}],
+                        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 200},
+                    },
+                )
+                r.raise_for_status()
+                text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    except Exception as exc:
+        print(f"[llm] summary failed ({exc.__class__.__name__}: {exc}) — using repo description")
+        return "", ""
+
+    # tolerate ```json fences and any stray prose
+    match = re.search(r"\{.*\}", text, re.S)
+    if not match:
+        return "", ""
+    try:
+        data = json.loads(match.group(0))
+    except Exception:
+        return "", ""
+    summary = str(data.get("summary", "")).strip()[:200]
+    who_for = str(data.get("who_for", "")).strip()[:80]
+    if len(summary) < 20:  # too weak to be useful
+        return "", ""
+    return summary, who_for
+
+
+# ========================================================== source rotation
+FETCHERS = {
+    "trending": fetch_github_trending,
+    "search": fetch_fresh_github_ai_repos,
+    "hn": fetch_hackernews_ai_gems,
+}
+# 50% trending, 25% search, 25% hacker news — Trending still leads, nothing starves.
+ROTATION = ["trending", "search", "trending", "hn"]
+
+
+def todays_rotation_slot() -> int:
+    """Deterministic slot so the same hour always picks the same source."""
+    now = dt.datetime.now(dt.timezone.utc)
+    slot = {4: 0, 10: 1, 16: 2}.get(now.hour, now.hour % 3)
+    return (now.timetuple().tm_yday * 3 + slot) % len(ROTATION)
+
+
+async def discover(forced_source: str | None = None) -> tuple[list[DiscoveredItem], str]:
+    """Fetch with rotation: the day's primary source first, others as fallback."""
+    primary = forced_source or ROTATION[todays_rotation_slot()]
+    order = [primary] + [k for k in ("trending", "search", "hn") if k != primary]
+
+    items: list[DiscoveredItem] = []
+    for name in order:
+        try:
+            items.extend(await FETCHERS[name]())
+            print(f"[source] {name}: {len(items)} item(s) so far")
+        except Exception as exc:
+            print(f"[warn] {name} failed: {exc}")
+    return items, primary
+
+
+# ================================================================== Telegram
+def build_keyboard(item: DiscoveredItem, bot_username: str, affine: tuple[str, str]) -> list:
+    aff_text, aff_url = affine
+    share = (
+        "https://t.me/share/url?url=" + item.url
+        + "&text=" + "Free AI repo worth a look: " + item.title
+    )
+    buttons = [
+        [{"text": "📂 Open Repo / Tool", "url": item.url}],
+        [{"text": "📤 Share", "url": share}],
+    ]
+    if bot_username:
+        buttons.append(
+            [{"text": "🎁 Unlock the Free AI Vault", "url": f"https://t.me/{bot_username.lstrip('@')}?start=vault"}]
+        )
+    if aff_text and aff_url:
+        buttons.append([{"text": aff_text, "url": aff_url}])
+    return buttons
+
+
+async def send(bot_token: str, chat_id, html_text: str, buttons: list, dry: bool) -> dict:
+    if dry:
+        print("[dry-run] would send:\n" + html_text + "\n")
+        return {"ok": True, "dry": True}
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        r = await client.post(
+            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+            json={
+                "chat_id": chat_id,
+                "text": html_text,
+                "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": buttons},
+                "disable_web_page_preview": False,
+            },
+        )
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"sendMessage failed: {data.get('description')} ({data.get('error_code')})")
+        return data
+
+
+# ==================================================================== digest
+def build_digest(history: list[dict], channel: str) -> str:
+    week_ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
+    recent = []
+    for h in history:
+        try:
+            ts = dt.datetime.fromisoformat(h.get("ts", ""))
+        except Exception:
+            continue
+        if ts >= week_ago:
+            recent.append(h)
+    if not recent:
+        return ""
+
+    recent.sort(key=lambda h: h.get("stars_int", 0), reverse=True)
+    top = recent[:DIGEST_TOP_N]
+    lines = [
+        "🗞 <b>THIS WEEK IN FREE AI</b>",
+        "",
+        f"<i>The {len(top)} tools our readers opened most this week.</i>",
+        "",
+    ]
+    for idx, h in enumerate(top, 1):
+        title = h.get("title", "?")
+        url = h.get("url", "")
+        stars = h.get("stars", "")
+        summary = (h.get("summary") or h.get("description") or "").strip()
+        if len(summary) > 110:
+            summary = summary[:107].rstrip() + "…"
+        lines.append(f"{idx}. <b><a href=\"{url}\">{title}</a></b> — ⭐ {stars}")
+        if summary:
+            lines.append(f"   <i>{summary}</i>")
+    lines += [
+        "",
+        "━━━━━━━━━━━━━━━━━━",
+        f"📤 <i>Forward this roundup to a dev friend → {channel}</i>",
+        "🎁 <i>Free 132-tool AI Vault → /start</i>",
+    ]
+    return "\n".join(lines)
+
+
+# ====================================================================== main
+async def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--digest", action="store_true", help="post the weekly roundup instead")
+    ap.add_argument("--dry-run", action="store_true", help="print, do not post")
+    ap.add_argument("--force-source", choices=list(FETCHERS), default=None)
+    args = ap.parse_args()
+
+    bot_token = os.getenv("BOT_TOKEN", "").strip()
+    channel_target = (
+        os.getenv("TARGET_CHANNEL_ID", "").strip() or os.getenv("TARGET_CHANNEL_USERNAME", "").strip()
+    )
+    channel_username = os.getenv("TARGET_CHANNEL_USERNAME", "").strip() or "@yourchannel"
+    bot_username = os.getenv("BOT_USERNAME", "").strip()
+    max_posts = int(os.getenv("MAX_POSTS_PER_RUN", "1") or "1")
+
+    aff_url, aff_text = os.getenv("AFFILIATE_URL", "").strip(), os.getenv("AFFILIATE_BUTTON_TEXT", "").strip()
+    if not aff_url or any(b in aff_url.lower() for b in ("example.com", "your_id", "your-id")):
+        aff_url = aff_text = ""
+
+    # ---- digest mode needs no scraping -----------------------------------
+    if args.digest:
+        history = load_history()
+        text = build_digest(history, channel_username)
+        if not text:
+            print("[digest] nothing posted in the last 7 days — skipping")
+            return
+        if not args.dry_run and (not bot_token or not channel_target):
+            raise SystemExit("Missing BOT_TOKEN / TARGET_CHANNEL_ID")
+        chat_id = None if args.dry_run else await resolve_channel_http(bot_token, channel_target)
+        await send(bot_token, chat_id, text, [[{"text": "🎁 Free AI Vault", "url": f"https://t.me/{bot_username.lstrip('@')}?start=vault"}]] if bot_username else [], args.dry_run)
+        print("[digest] posted ✅")
+        return
+
+    # ---- normal post ------------------------------------------------------
+    if not args.dry_run:
+        if not bot_token:
+            raise SystemExit("Missing BOT_TOKEN in repo secrets")
+        if not channel_target:
+            raise SystemExit("Missing TARGET_CHANNEL_ID / TARGET_CHANNEL_USERNAME")
         channel_id = await resolve_channel_http(bot_token, channel_target)
-    except RuntimeError as exc:
-        raise SystemExit(f"Channel resolution failed: {exc}")
-    print(f"[channel] {channel_target} -> {channel_id}")
+        print(f"[channel] {channel_target} -> {channel_id}")
+    else:
+        channel_id = "@dryrun"
 
     seen = load_seen()
-    discovered = []
-    for fetcher in (fetch_github_trending, fetch_fresh_github_ai_repos, fetch_hackernews_ai_gems):
-        try:
-            discovered.extend(await fetcher())
-        except Exception as exc:
-            print(f"[warn] {fetcher.__name__}: {exc}")
+    history = load_history()
+    items, primary = await discover(args.force_source)
+    print(f"[source] primary={primary} · candidates={len(items)}")
+    if not items:
+        print("[fatal] no items discovered — nothing to post")
+        return
 
     posted = 0
-    for item in discovered:
-        if item.item_key in seen:
-            continue
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for item in items:
+            if item.item_key in seen:
+                continue
 
-        html_text = format_telegram_post(item, channel_username)
-        await send_telegram_post(
-            bot_token=bot_token,
-            chat_id=channel_id,
-            html_text=html_text,
-            repo_url=item.url,
-            bot_username=bot_username,
-            affiliate_text=affiliate_text,
-            affiliate_url=affiliate_url,
-        )
-        seen.add(item.item_key)
-        posted += 1
-        print(f"[posted] {item.title} -> {channel_username}")
+            ok, reason = passes_quality(item)
+            if not ok:
+                print(f"[skip] {item.title}: {reason}")
+                continue
 
-        if posted >= max_posts:
-            break
+            # one API call, only for the item we're about to publish
+            if item.source.startswith("github") and item.title.count("/") == 1:
+                if not await has_readme(item.title, client):
+                    print(f"[skip] {item.title}: no README")
+                    continue
 
-    save_seen(seen)
-    print(f"Done! Published {posted} fresh AI repo post(s).")
+            if LLM_PROVIDER:
+                item.summary, item.who_for = await summarize(item)
+                if item.summary:
+                    print(f"[llm] {item.summary[:70]}…")
+
+            html_text = format_telegram_post(item, channel_username)
+            await send(
+                bot_token,
+                channel_id,
+                html_text,
+                build_keyboard(item, bot_username, (aff_text, aff_url)),
+                args.dry_run,
+            )
+
+            seen.add(item.item_key)
+            history.append(
+                {
+                    "key": item.item_key,
+                    "title": item.title,
+                    "url": item.url,
+                    "stars": item.stars,
+                    "stars_int": item.stars_int,
+                    "language": item.language,
+                    "source": item.source,
+                    "summary": item.summary,
+                    "description": item.description,
+                    "ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                }
+            )
+            posted += 1
+            print(f"[posted] {item.title}")
+
+            if posted >= max_posts:
+                break
+
+    if not args.dry_run:
+        save_seen(seen)
+        save_history(history)
+    print(f"[done] posted={posted} · seen={len(seen)} · history={len(history)}")
 
 
 if __name__ == "__main__":

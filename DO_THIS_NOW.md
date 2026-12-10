@@ -1,61 +1,91 @@
-# ✅ Do This Now — Browser Only, No Terminal
+# ✅ Do This Now — Browser Only, No Terminal, No Placeholders Left
 
-Everything below is clicks in a browser. Your `.env` is already filled and verified,
-so there is nothing to type in a terminal at any point.
-
----
-
-## Your answers first
-
-**1. Is `TARGET_CHANNEL_ID` the channel ID?**
-Yes. `-1005976225416` is your channel **"Your Ai Radar"** (`@yourairadar`). Confirmed live via
-the Telegram API — it's already set correctly, with `post messages` ✅ and `invite users via link` ✅.
-
-**2. Do all 3 engines run in one repo?**
-No — and that's on purpose. Two of them are cloud services that live *outside* the repo:
-
-| Engine | What it does | Where it actually runs | In the repo? |
-|---|---|---|---|
-| **1. AI repo auto-poster** | scrapes GitHub + Hacker News, posts to channel | **GitHub Actions** (free, every 4h) | ✅ yes — `.github/workflows/auto_radar.yml` |
-| **2. Referral + Vault bot** | `/start`, invite links, join tracking, Vault unlock | **Cloudflare Worker** (free, 24/7) | code stored in `cloudflare-worker/`, but you deploy it to Cloudflare |
-| **3. Keyword listener** | read-only Telethon scan of niche groups | **your PC** only (needs Telegram login) | code in repo, but it never runs in the cloud |
-
-So: **1 repo + 1 Cloudflare deploy = 24/7 operation with your PC off.** Engine 3 you can skip
-entirely until you have a terminal — it's a bonus, not a requirement.
-
-**3. Values already verified for you**
-
-| Setting | Value |
-|---|---|
-| Channel | `-1005976225416` · `@yourairadar` · "Your Ai Radar" |
-| Bot | `@yourairadarbot` |
-| Your admin ID | `7641647208` |
-| Vault threshold | 3 invites |
-| **Webhook secret** (use this) | **`airadar_7f3c9b21e4`** |
+Everything below is clicks in a browser. All placeholders you asked about are listed in
+**§4** with what to do about each — most no longer exist because I removed the need for them.
 
 ---
 
-## Step 1 — Upload the zip to GitHub
+## §1. `https://your-github-username.github.io/ai-vault/` — yes, it was a placeholder
 
-File: **`ai-telegram-growth-suite.zip`** (96 KB, in your workspace root next to the `.deb`).
-It contains **no `.env`** and no token — I verified that by grepping the archive.
+It was **only a comment** in `worker.js` and a default in `wrangler.toml` (a file you never
+touch, since you deploy in the dashboard). But it was a real trap: if `VAULT_REWARD_URL` were
+left unset, the bot's "unlock" message could point at `github.com/trending`.
 
-1. Unzip it on your PC. You get a folder `ai-telegram-growth-suite/`.
-2. Go to <https://github.com/new>
-   * Name: `ai-radar`
-   * Visibility: **Public** ← recommended: unlimited Actions minutes + free Pages.
-     (Safe: `.env` isn't in the zip, and tokens go into encrypted Secrets, never the code.)
-3. On the new repo page click **"uploading an existing file"**.
-4. Drag the **contents** of `ai-telegram-growth-suite/` into the box (open the folder first,
-   select all files + the `vault`, `modules`, `cloudflare-worker` folders).
-5. Commit message: `AI Radar suite` → **Commit changes**.
+**Fixed properly — you no longer need GitHub Pages, or your username, at all:**
 
-### The catch with the browser uploader: hidden files
+The Worker now **serves the Vault page itself** at:
 
-Files starting with `.` are often skipped by drag-and-drop. You need **two** of them, both created
-manually in the browser (30 seconds each):
+```
+https://airadar-referral-bot.YOUR-SUBDOMAIN.workers.dev/vault
+```
 
-**A. `.gitignore`** → repo → **Add file → Create new file** → name it `.gitignore` → paste:
+* `VAULT_REWARD_URL` can stay **completely unset** — messages then automatically use
+  `<your-worker-url>/vault`.
+* If you ever paste a placeholder there, the code detects `example.com` / `your-username` and
+  silently falls back to `/vault` instead of shipping a dead link.
+* The Vault page's "Join" button now reads your channel from `TARGET_CHANNEL_USERNAME`
+  at request time — so it says **Join @yourairadar**, never a hardcoded guess.
+* One deploy, one host, one URL. No second service to keep in sync.
+
+> Optional later: if you *want* a pretty domain for the vault, set `VAULT_REWARD_URL` to it.
+> Nothing breaks either way.
+
+---
+
+## §2. `AFFILIATE_BUTTON_TEXT` / `AFFILIATE_URL` — what to put there
+
+**Short answer: leave both empty for now.** Empty = the button is not added at all.
+That's intentional and safe.
+
+It was dangerous before: I had `example.com/?ref=your_id` sitting in the template, and if you'd
+copied that into your secrets, every post would carry a **broken monetization button**.
+I added a hard guard — any URL containing `example.com`, `your_id`, `yoursite` or
+`affiliate_link` is now treated as "not configured" and dropped. Verified:
+
+```
+placeholder URL -> affiliate_enabled: False
+real URL        -> affiliate_enabled: True
+empty URL       -> affiliate_enabled: False
+```
+
+### When you do have something real, in order of how easy it is to get
+
+| Option | Example value | Approval needed? |
+|---|---|---|
+| **Your own bot CTA** (easiest, zero approval) | `AFFILIATE_BUTTON_TEXT=🎁 Get the Pro Vault (300+ tools)` · `AFFILIATE_URL=https://t.me/yourairadarbot?start=pro` | none |
+| **Your own product** | `https://yourname.gumroad.com/l/ai-vault-pro` | none (Gumroad/Paystack take a cut) |
+| **Affiliate you're actually approved for** | RunPod / Vast.ai / Hostinger referral link | yes — some require a website or audience proof |
+
+Don't invent a commission link. A button that 404s costs you trust faster than no button.
+When you have one, add it in **two** places: GitHub secret `AFFILIATE_URL` +
+`AFFILIATE_BUTTON_TEXT`, and (if you want it in bot messages) Cloudflare Worker variables.
+
+---
+
+## §3. GitHub Actions shows no workflows — here's exactly why
+
+Perfectly normal, and you didn't do anything wrong. The Actions tab shows
+*"start a new workflow / choose from templates"* whenever `.github/workflows/` is missing.
+The browser drag-and-drop uploader **skips dot-folders**, so `auto_radar.yml` never arrived.
+
+`yaml.safe_load()` on the file confirms it's valid (`jobs: post-trending-ai-repos`,
+`cron: 15 */4 * * *`, `permissions: contents: write`) — it only needs to get into the repo.
+
+### Fix (60 seconds, browser only)
+
+1. Repo → **Actions** tab → click **"set up a workflow yourself"**
+   (it appears in the middle of the page under *Get started with GitHub Actions*).
+2. The editor opens with `.github/workflows/main.yml`. Change the filename to
+   **`auto_radar.yml`** (the path box at the top of the editor).
+3. Delete everything in the editor, then paste the **entire** contents of
+   `ai-telegram-growth-suite/.github/workflows/auto_radar.yml` from your unzipped folder.
+4. **Commit changes** → *Commit directly to the `main` branch* → **Commit changes**.
+
+Now the Actions tab lists **"24/7 Auto AI Repo Radar"** in the left sidebar.
+Click it → **Run workflow** → **Run workflow** (green button).
+
+Same trick for the other dot-file, `.gitignore` → **Add file → Create new file** →
+name it `.gitignore` → paste:
 
 ```
 .env
@@ -68,155 +98,492 @@ __pycache__/
 .venv/
 ```
 
-**B. `.github/workflows/auto_radar.yml`** → **Add file → Create new file** → type the whole path
-`.github/workflows/auto_radar.yml` (GitHub creates the folders) → paste the file's content from
-your unzipped copy (`ai-telegram-growth-suite/.github/workflows/auto_radar.yml`).
+---
 
-> Verify: the repo's file list should now show `.github` and the **Actions** tab should show
-> **"24/7 Auto AI Repo Radar"** in the left sidebar.
+## §4. Full placeholder audit — every single one, and what to do
 
-**C. Do NOT upload your local `.env`.** It isn't in the zip, so just don't add it.
+I grepped every shipped file for `your-`, `example.com`, `PASTE_`, `@YourAIChannel`,
+`REPLACE_WITH`, `123456789`, `your-username`. Here is the complete list:
+
+| # | File | Placeholder | Action for you |
+|---|---|---|---|
+| 1 | `.env.example` | `BOT_TOKEN=123456789:REPLACE_WITH...` | **Template only.** Never uploaded. Ignore. |
+| 2 | `.env.example` | `ADMIN_USER_ID=123456789` | Template only. Your real one is `7641647208`. |
+| 3 | `.env.example` | `TARGET_CHANNEL_ID=@YourAIChannel` | Template only. Yours: `-1005976225416`. |
+| 4 | `.env.example` | `BOT_USERNAME=YourAiRadarBot` | Template only. Yours: `yourairadarbot`. |
+| 5 | `.env.example` | `AFFILIATE_*` | **Now blank by default** (see §2). |
+| 6 | `wrangler.toml` | `id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"` | **Ignore** — that file is only for terminal (`wrangler`) deploys. You use the dashboard. |
+| 7 | `wrangler.toml` | `@YourAIChannel`, vault URL | Ignore, same reason. |
+| 8 | `worker.core.js` header | comment examples (`-1001234567890` etc.) | Comments. No effect. |
+| 9 | `worker.core.js` | `env.TARGET_CHANNEL_USERNAME \|\| "@YourAIChannel"` | **Removed** — was a silent fallback that could build a link to a nonexistent channel. Now: no username = no channel button, and `/health` flags it. |
+| 10 | `worker.core.js` | `env.VAULT_REWARD_URL \|\| "https://github.com/trending"` | **Removed** — now falls back to your own `/vault` page. |
+| 11 | `worker.core.js` | `"Unauthorized: pass ?key=YOUR_WEBHOOK_SECRET"` | Message text only. Ironic but intentional — it tells you the parameter name. |
+| 12 | `config.py` | `VAULT_REWARD_URL` default `https://example.com/vault` | **Guarded** — placeholder values fall back to `/vault`. |
+| 13 | `config.py` | affiliate defaults | **Guarded** by `affiliate_enabled`. |
+| 14 | `preview_live_feed.py` | `"@YourAIChannel"` fallback | Only if `.env` is missing; yours is set, so it prints `@yourairadar`. |
+| 15 | `get_channel_id.py`, `set_secrets.sh`, `verify_setup.py`, `main.py` | `REPLACE_WITH`, `123456789` | These are **detectors** — they look *for* placeholders to warn you. Correctly left in. |
+| 16 | `vault/index.html` | `__CHANNEL_URL__` / `__CHANNEL_HANDLE__` | Intentional tokens, replaced at request time with `https://t.me/yourairadar`. Verified: 0 tokens left in the served page. |
+| 17 | `preflight.sh` | example token in a regex | Detector, not a value. |
+
+**Net result: zero placeholders you must fill.** The only values needed are the ones you
+already gave me, plus the KV binding name.
+
+### Two things still "unknown" — and they're fine
+
+| Thing | Status |
+|---|---|
+| Your GitHub username | **No longer needed** (Vault is served by the Worker). |
+| Your Worker subdomain | Generated by Cloudflare on deploy; you paste it into the browser once. |
 
 ---
 
-## Step 2 — Add the secrets (this is what makes Engine 1 post)
+## §5. Do it in this order
 
-Repo → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
-Add these five, one at a time (names must match exactly):
+### Step A — repo (5 min)
+
+1. <https://github.com/new> → name `ai-radar` → **Public** (free unlimited Actions minutes;
+   safe because `.env` is not in the zip and tokens live in encrypted secrets) → **Create**.
+2. **uploading an existing file** → drag in the **contents** of `ai-telegram-growth-suite/`
+   → **Commit changes**.
+3. Add `.gitignore` and `.github/workflows/auto_radar.yml` using §3.
+
+### Step B — secrets (2 min) → first post
+
+**Settings → Secrets and variables → Actions → New repository secret:**
 
 | Name | Value |
 |---|---|
-| `BOT_TOKEN` | your BotFather token (`9013261458:…`) |
+| `BOT_TOKEN` | your token (`9013261458:…`) |
 | `BOT_USERNAME` | `yourairadarbot` |
 | `TARGET_CHANNEL_ID` | `-1005976225416` |
 | `TARGET_CHANNEL_USERNAME` | `@yourairadar` |
-| `AFFILIATE_BUTTON_TEXT` | `⚡ Deploy AI repos (free GPU credit)` ← edit to your affiliate |
-| `AFFILIATE_URL` | your affiliate/product link (or delete these two rows to disable) |
 
-Then: **Actions** tab → if asked, *I understand my workflows, go ahead and enable them* →
-click **24/7 Auto AI Repo Radar** → **Run workflow** → **Run workflow** (green button).
+Skip `AFFILIATE_*` entirely (see §2). Skip `VAULT_REWARD_URL` — the Worker provides `/vault`.
 
-~60 seconds later a real AI repo post should appear in **Your Ai Radar**. That's Engine 1 done.
+Then **Actions → 24/7 Auto AI Repo Radar → Run workflow**. ~60 s later a real post lands in
+**Your Ai Radar**.
+
+### Step C — Cloudflare Worker (10 min)
+
+1. <https://dash.cloudflare.com> → free account.
+2. **Storage & Databases → KV → Create** → name `REFERRAL_KV`.
+3. **Compute (Workers) → Create → Workers → Start with Hello World** → name
+   `airadar-referral-bot` → **Deploy**.
+4. **Edit code** → delete all → paste the whole of `cloudflare-worker/worker.js`
+   (**126 KB** — it has the Vault page built in) → **Deploy**.
+5. **Settings → Bindings → Add → KV Namespace** → variable name **`REFERRAL_KV`** →
+   select `REFERRAL_KV` → save.
+6. **Settings → Variables and Secrets**, add as **Text**:
+   `TARGET_CHANNEL_ID` = `-1005976225416` ·
+   `TARGET_CHANNEL_USERNAME` = `@yourairadar` ·
+   `REQUIRED_INVITES` = `3` ·
+   `VAULT_REWARD_TITLE` = `The Ultimate Free AI Vault (132 tools)`
+   Add as **Secret**:
+   `BOT_TOKEN` = your token · `WEBHOOK_SECRET` = `airadar_7f3c9b21e4`
+7. **Deploy** again.
+
+### Step D — turn it on and prove it (2 min)
+
+Open these three URLs in order (replace `YOUR-SUBDOMAIN`):
+
+1. `https://airadar-referral-bot.YOUR-SUBDOMAIN.workers.dev/health`
+   → must show `"ok": true`. If not, `issues` lists exactly what's missing. **No guessing.**
+2. `https://…/vault` → your 132-tool page, with a **Join @yourairadar** button.
+3. `https://…/setup-webhook?key=airadar_7f3c9b21e4`
+   → `"ok": true`, `"numeric_id": "-1005976225416"`, `"description": "Webhook was set"`.
+
+Then in Telegram, from a **second account**: `/start` → get your invite link → join the channel
+with it → your main account gets *"🙌 Someone just joined via your link! 1/3"*.
 
 ---
 
-## Step 3 — Cloudflare Worker (Engine 2) — do it now
+## §6. What "production" means here (the honest caveats)
 
-Free plan, **no credit card**. Two browser tabs.
+* **GitHub disables scheduled workflows after 60 days with no repo activity.** If your posts
+  silently stop, open the repo and click *Run workflow* once — or push any commit. Free and
+  normal for cron workflows on free accounts.
+* **GitHub cron is best-effort** — runs can drift by 5–20 min at busy times. Fine for content.
+* **Telegram retries webhooks** if your Worker returns non-200. The code returns `ok` for
+  everything it handles, so duplicates are already prevented by the `joined:<user_id>` key.
+* **KV writes are capped at 1,000/day free.** Each `/start` is 1–2 writes; that's ~500 new
+  users/day. You will not hit it before you have a real audience.
+* **Rotate the token you pasted here.** @BotFather → `/revoke` → paste the new one into
+  GitHub secrets and the Worker secret. The old one is in this chat's history.
 
-### 3.1 Create the KV store first (the bot needs it)
+---
 
-1. <https://dash.cloudflare.com> → sign up/log in (free).
-2. Left sidebar → **Storage & Databases** → **KV** → **Create instance** (or *Create a namespace*).
-3. Name: `REFERRAL_KV` → **Add**.
+## §7. "Update your Wrangler configuration…" banner — not a problem
 
-### 3.2 Create the Worker
+That banner in the Cloudflare dashboard is an offer, not an error. It means: *"you changed
+settings in the UI; may I write them into a `wrangler.toml` so CLI deploys match?"*
 
-1. Left sidebar → **Compute (Workers)** → **Create** → **Workers** → **Start with Hello World**.
-2. Name: `airadar-referral-bot` → **Deploy**.
-3. Click **Edit code**.
-4. Delete everything in the editor. Open `cloudflare-worker/worker.js` from your unzipped folder,
-   copy **all** of it, paste it in.
-5. **Deploy** (top right).
+* You deploy by **pasting code in the dashboard** → the banner is irrelevant. **Dismiss it.**
+* The **only** case where it matters: if you later run `wrangler deploy` from a terminal with a
+  stale `wrangler.toml`, that file wins and can overwrite your dashboard settings (variables
+  vanish → `/health` goes red). The `wrangler.toml` in the zip has been updated with your real
+  values so this can't silently bite you.
+* `VAULT_REWARD_URL` is deliberately absent from it — the Worker serves `/vault` itself.
 
-### 3.3 Bind the KV store to the Worker
+## §8. What is `https://…/setup-webhook?key=airadar_7f3c9b21e4`?
 
-Worker → **Settings** → **Bindings** (or *Variables* → *Bindings*) → **Add** →
-**KV Namespace**:
-* Variable name: `REFERRAL_KV`  ← must be exactly this
-* KV namespace: `REFERRAL_KV`
-* **Save / Deploy**
+It's a **one-time switch that tells Telegram where to deliver your bot's updates.**
+Nothing else. Break it down:
 
-### 3.4 Add variables (plaintext)
-
-Same **Settings → Variables and Secrets** page → **Add** → type **Text/Variable**:
-
-| Name | Value |
+| Part | Meaning |
 |---|---|
-| `TARGET_CHANNEL_ID` | `-1005976225416` |
-| `TARGET_CHANNEL_USERNAME` | `@yourairadar` |
-| `REQUIRED_INVITES` | `3` |
-| `VAULT_REWARD_TITLE` | `The Ultimate Free AI Vault (132 tools)` |
-| `VAULT_REWARD_URL` | leave for Step 4 — set once Pages is live |
+| `https://airadar-referral-bot.YOUR-SUBDOMAIN.workers.dev` | your Worker's address |
+| `/setup-webhook` | a route inside `worker.js` that calls Telegram's `setWebhook` API |
+| `?key=airadar_7f3c9b21e4` | proof it's you — must equal the `WEBHOOK_SECRET` variable you set |
 
-### 3.5 Add secrets (encrypted)
-
-Same page → **Add** → type **Secret**:
-
-| Name | Value |
-|---|---|
-| `BOT_TOKEN` | your BotFather token |
-| `WEBHOOK_SECRET` | `airadar_7f3c9b21e4` |
-
-**Deploy** again after adding them all.
-
-### 3.6 Turn the bot on (one URL, one click)
-
-Your Worker has a URL like `https://airadar-referral-bot.YOUR-SUBDOMAIN.workers.dev`.
-Open this in a new tab, with your own subdomain:
-
-```
-https://airadar-referral-bot.YOUR-SUBDOMAIN.workers.dev/setup-webhook?key=airadar_7f3c9b21e4
-```
-
-You should see JSON:
+**Open it once** in a browser. Expected reply:
 
 ```json
-{
-  "ok": true,
-  "webhookUrl": "https://airadar-referral-bot.../webhook",
-  "channel": { "ok": true, "numeric_id": "-1005976225416" },
-  "telegram_response": { "ok": true, "description": "Webhook was set" }
-}
+{"ok": true, "webhookUrl": "https://…/webhook",
+ "channel": {"ok": true, "numeric_id": "-1005976225416"},
+ "vault_url": "https://…/vault",
+ "telegram_response": {"ok": true, "description": "Webhook was set"}}
 ```
 
-`"Webhook was set"` + your channel id = Engine 2 is live 24/7. Instant `/start` replies,
-invite-link minting and join tracking now work with your PC off.
+* Without it, Telegram doesn't know your Worker exists → `/start` gets **no reply at all**
+  (your bot just sits silent). With it, replies are instant.
+* **Safe to open again** — it's idempotent, and it always registers *its own* domain, so even
+  someone who guessed your key can't redirect updates elsewhere.
+* Re-run it **only** if you: change the Worker URL, change `WEBHOOK_SECRET`, delete the Worker,
+  or see `/start` stop responding.
+* Confirm from outside: `https://api.telegram.org/bot<TOKEN>/getWebhookInfo` → `"url"` should be
+  your `/webhook`.
 
-> If `channel.ok` is `false`, the `error` field tells you exactly why (usually the bot isn't a
-> channel admin, or the id is wrong).
+## §9. Re-uploading to the same repo — yes, same repo, no new repo needed
+
+GitHub never "refuses" a re-upload because the repo exists. It only complains if you try to
+**add a file whose exact path already exists** ("file already exists"). So:
+
+| What you want | Do this |
+|---|---|
+| Add files that aren't there yet (e.g. the 2 dot-files) | **Add file → Upload files / Create new file** |
+| Change an existing file | Open the file → **pencil icon** → edit → **Commit changes** |
+| Replace many files at once | **Add file → Upload files** and keep the *same* filenames — GitHub overwrites them silently when dragging into an existing folder |
+| Start completely fresh | Delete the repo (Settings → bottom → Delete) and re-create it — **not necessary** |
+
+Reality check for your situation: your repo already has the code. The only missing pieces were
+`.gitignore` and `.github/workflows/auto_radar.yml` (§3). Nothing else needs re-uploading — the
+Worker doesn't even live in the repo, it lives on Cloudflare.
+
+## §10. Testing whether terminal `git` still works — yes, one command
+
+I added **`test_git.sh`**. It's read-only: no commits, no pushes, no config changes.
+
+```bash
+cd ~/ai-telegram-growth-suite      # or wherever you unzipped it
+chmod +x test_git.sh
+./test_git.sh yourgithubname/ai-radar
+```
+
+It checks, in order: git installed → your name/email set → github.com reachable →
+SSH key (if any) → saved HTTPS credentials → and finally a real `git ls-remote` against your
+repo with prompts disabled (so it can't hang waiting for a password).
+
+What the output means:
+
+| Result | Meaning |
+|---|---|
+| `✅ repository reachable and credentials accepted` | git works; a push will succeed |
+| `⚠️ no valid credentials stored` | git works, auth expired → new token (below) |
+| `❌ cannot reach github.com` | network/DNS issue, not git |
+| `❌ repo not found` | typo, or repo doesn't exist yet |
+
+### If it says credentials expired (likely after 1–2 years)
+
+GitHub killed password auth in 2021 — you need a **Personal Access Token**:
+
+1. <https://github.com/settings/tokens> → *Tokens (classic)* → **Generate new token (classic)**
+2. Note: `antiX laptop` · Expiration: `90 days` · Scope: ✅ **repo**
+3. **Generate token** → copy it (starts `ghp_…`, shown once)
+4. On antiX:
+   ```bash
+   git config --global credential.helper store
+   git config --global user.name  "your name"
+   git config --global user.email "you@example.com"
+   cd ~/ai-telegram-growth-suite
+   git init && git add -A && git commit -m "AI Radar suite"
+   git branch -M main
+   git remote add origin https://github.com/YOURNAME/ai-radar.git
+   git push -u origin main      # username = your GitHub name, password = PASTE TOKEN
+   ```
+
+`./preflight.sh` first — it refuses to let you push a file containing a bot token.
+
+> **Do not `git add .env`.** It's already in `.gitignore`, and `preflight.sh` will catch it.
 
 ---
 
-## Step 4 — Free Vault page (5 clicks) + point the bot at it
+## §11. Your repo is PRIVATE — what that changes
 
-1. Repo → **Settings** → **Pages** → *Source*: **Deploy from a branch** →
-   Branch **`main`** / folder **`/ (root)`** → **Save**.
-2. Wait ~1 minute → your page is at:
+Nothing breaks. Three things to know:
 
+| Concern | Verdict |
+|---|---|
+| **GitHub Actions minutes** | Private repos get **2,000 free min/month**. 4-hourly runs use ~2 min each ≈ **360 min/month**. ✅ Plenty. (Public would be unlimited, but not needed.) |
+| **GitHub Pages** | Not available on private repos without a paid plan — **irrelevant**, the Vault is served by your Worker at `/vault`. That's exactly why I removed the Pages step. |
+| **Secrets** | Same place: Settings → Secrets and variables → Actions. Encrypted, never visible in logs, never in the repo. |
+
+The Vault URL (`https://…workers.dev/vault`) is **public by design** — strangers must be able to
+open it to unlock it. Your *code* stays private. That's the right split.
+
+### Sync the latest files in one command (you have terminal git now)
+
+```bash
+# 1. unzip the latest ai-telegram-growth-suite.zip somewhere, e.g. ~/Downloads
+# 2. from inside your clone:
+cd ~/your-ai-radar
+/path/to/ai-telegram-growth-suite/sync_into_repo.sh ~/Downloads/ai-telegram-growth-suite
 ```
-https://YOUR-GITHUB-USERNAME.github.io/ai-radar/vault/
+
+It shows a diff first, asks to confirm, and **never copies `.env`, `.venv` or `data/`** —
+verified: dot-folders (`.github/`, `.gitignore`) go in, secrets do not.
+
+Then:
+
+```bash
+./preflight.sh      # refuses to push a file containing a bot token
+git add -A && git commit -m "sync latest AI Radar suite" && git push
 ```
 
-3. Now set `VAULT_REWARD_URL` to exactly that URL in **both** places:
-   * Cloudflare Worker variables (Step 3.4) → **Deploy**
-   * GitHub secret `VAULT_REWARD_URL` (Step 2)
+### Prove the repo is ready
 
-That URL is what a user unlocks after 3 friends join.
+```bash
+./verify_repo.sh
+```
+
+Checks the workflow is *tracked* (not just present on disk), that `worker.js` is the 126 KB built
+version, that `.env` is untracked, and that no token-shaped string is in any tracked file.
+Ends with `🎯 Repo side looks READY.` or lists exactly what's wrong.
 
 ---
 
-## Step 5 — Prove it works (2 minutes)
+## §12. `/start` is silent but the webhook says "Webhook was set"
 
-**Engine 1:** Actions tab → latest run → green tick → check the channel for the post.
+Your live Worker: **`https://airadar-referral-bot.dmbugua424.workers.dev`**
 
-**Engine 2:** in Telegram, from a **second account**:
-1. Open `@yourairadarbot` → `/start` → you get your personal invite link + progress bar.
-2. Join the channel with that link.
-3. Your main account (`7641647208`) receives *"🙌 Someone just joined via your link! 1/3"*.
+The webhook being registered proves three things already: the Worker's `BOT_TOKEN` is valid
+(`setWebhook` was called *with* it), the secret matches, and Telegram knows where to deliver.
+So the failure is **inside the Worker**, and there are only three realistic causes.
 
-Make a 3rd join and you get the Vault DM. `/leaderboard` should show the inviter.
+### First: answer to "is it because I'm using the same account?"
+
+**No.** The bot replies to whoever sends `/start`, including you. Being the channel owner changes
+nothing. (The one account-specific exception: if you ever **blocked** the bot, Telegram returns
+`403 bot was blocked by the user` — you'd simply never see a message. Unblock in the bot's
+profile → *Unblock*.)
+
+### Do these three URL checks, in this order
+
+**1. Worker health** — the decisive one:
+
+```
+https://airadar-referral-bot.dmbugua424.workers.dev/health
+```
+
+| What you see | Meaning | Fix |
+|---|---|---|
+| `"ok": true` | config is complete | go to step 2 |
+| `503` + `"KV binding REFERRAL_KV is missing"` | `/start` throws before replying → **silence** | Settings → Bindings → add KV, name `REFERRAL_KV`, then **Deploy** |
+| `503` + `"BOT_TOKEN is missing"` etc. | a variable/secret vanished (usually not re-deployed after adding) | add it, click **Deploy**, re-check |
+
+**2. Can the bot DM you at all?** Open (with your *current* token):
+
+```
+https://api.telegram.org/bot<YOUR_CURRENT_TOKEN>/sendMessage?chat_id=7641647208&text=hello
+```
+
+* Message arrives → token + sendMessage are fine, so the bug is Worker logic → step 3
+* `403 bot was blocked by the user` → unblock the bot
+* `401 Unauthorized` → the Worker holds an old token → update the Secret, Deploy, re-run
+  `/setup-webhook?key=airadar_7f3c9b21e4`
+
+**3. What does Telegram think of the last delivery?**
+
+```
+https://api.telegram.org/bot<YOUR_CURRENT_TOKEN>/getWebhookInfo
+```
+
+* `"pending_update_count": 3` and rising → the Worker keeps failing; `last_error_message` says why
+* `"last_error_message": "Wrong response from the webhook: 500 Internal Server Error"` → a bug in
+  the handler; the new build (§ below) makes the message specific
+* `"url": ""` → webhook lost (Worker redeployed to a new URL?) → re-run `/setup-webhook`
+
+> One caveat about the **old** build you pasted: it ignored `sendMessage` failures and returned
+> `"ok"` anyway. So a silent failure could look like success. That's fixed now.
+
+### Re-deploy once to get loud, specific errors
+
+`worker.js` is now **127 KB** and wraps the whole update handler in a try/catch. Any failure
+becomes `500 worker error: <exact reason>`, which then shows up in `getWebhookInfo` —
+so the next `/start` tells you the truth instead of nothing.
+
+Paste the new `cloudflare-worker/worker.js` into the Worker → **Deploy** → send `/start` →
+check `getWebhookInfo`. Verified against a mocked Telegram API:
+
+| Scenario | Result |
+|---|---|
+| healthy `/start` | `200 ok`, invite link + 2 buttons sent ✅ |
+| sendMessage rejected (401) | `500 worker error: sendMessage failed for 7641647208: Unauthorized (401)` |
+| KV binding missing | `500 Config error: KV binding REFERRAL_KV is missing (Settings -> Bindings)` |
+| wrong secret header | `403 Forbidden` |
+
+Every failure is now self-describing. Nothing is silent.
 
 ---
 
-## Order that avoids re-doing anything
+## §13. `/selftest` — the route that names the failure
 
-1. Upload repo (+ the 2 manual hidden files)
-2. Add the 6 Actions secrets
-3. Run the workflow once → first post lands
-4. Cloudflare: KV → Worker → paste code → bind KV → vars + secrets → deploy
-5. Enable Pages → copy the vault URL
-6. Paste that URL into Cloudflare vars **and** the GitHub secret → redeploy Worker
-7. Test `/start` from a second account
+`pending_update_count: 0` + no `last_error_message` means your Worker answered **200** to
+Telegram. Yet no reply arrives. Combined with a bot DM test that *did* arrive, that points to
+one specific chain:
 
-Do 1–3 first: that alone gives you automated content. Then 4–7 adds the referral engine.
+> the Worker's stored `BOT_TOKEN` is the **revoked** token (the one you rotated after pasting it
+> in chat), while the token you pasted into the browser test is the **current** one.
+> The old build swallowed the `401` and returned `ok` — so Telegram saw success and kept quiet.
+
+`/selftest` proves it in one click. After pasting the new `worker.js` and hitting **Deploy**:
+
+```
+https://airadar-referral-bot.dmbugua424.workers.dev/selftest?key=airadar_7f3c9b21e4&chat=7641647208
+```
+
+It runs the exact `/start` sequence — resolve channel → `createChatInviteLink` → KV write/read →
+send you a DM — and reports each step. Verified outputs:
+
+| Situation | What `/selftest` returns |
+|---|---|
+| everything correct | `"verdict": "all steps passed"`, and you receive a DM |
+| **Worker holds the revoked token** | `"sendMessage ... description": "Unauthorized"` (401) → update the Secret, **Deploy**, retry |
+| bot lost admin rights | `"Bad Request: not enough rights to manage chat invite links"` → re-add bot as admin with *Invite users via link* |
+| you blocked the bot | `"Forbidden: bot was blocked by the user"` → Unblock in the bot profile |
+| wrong key | `401 Unauthorized — pass ?key=YOUR_WEBHOOK_SECRET` |
+
+It also **revokes** the invite link it creates, so your channel's invite list doesn't fill up
+with test links.
+
+---
+
+## §14. "It shows the status page instead" — you're on an OLD build
+
+The big blue card (`🚀 AI Radar Referral Bot … All required settings present`) is the **fallback
+page**. Before build 1.2.4, *any* unknown path returned it, which made a missing route look
+identical to a working one. That was my bug, not yours.
+
+From build **1.2.4** the Worker tells the truth:
+
+| URL | Old behaviour | New behaviour |
+|---|---|---|
+| `/version` | fallback page | `{"build":"1.2.4","routes":[...]}` |
+| `/selftest?...` | fallback page | runs the `/start` sequence, returns JSON |
+| `/typo` | fallback page 🤐 | `404 {"error":"unknown route /typo", hint: "the DEPLOYED worker.js is older…"}` |
+
+### So: how do I know my paste actually deployed?
+
+Open **`/version`**. That is the whole test.
+
+* `{"build":"1.2.4"}` → new code is live ✅
+* status page or 404 mentioning an older build → the paste didn't take. Do it again, carefully:
+  1. Open `cloudflare-worker/worker.js` (131 KB) in a text editor on your machine
+  2. **Ctrl+A**, **Ctrl+C**
+  3. Cloudflare → your Worker → **Edit code** → click in the editor → **Ctrl+A** → **Delete**
+  4. **Ctrl+V** → **Deploy** (top-right; saving alone is not deploying)
+  5. Refresh `/version`
+
+`/health` now also reports `"build": "1.2.4"`, so a screenshot of `/health` answers it too.
+
+---
+
+## §15. Phase 2 batch — what changed and what it means for you
+
+Six changes, one commit. All verified by dry-runs against the live GitHub/HN APIs.
+
+### 1. Cadence: 6/day → 3/day  ✅ do this, it's the biggest single win
+
+```yaml
+- cron: "0 4,10,16 * * *"    # 07:00 / 13:00 / 19:00 East Africa Time
+- cron: "0 17 * * 0"         # Sunday 20:00 EAT — weekly digest
+```
+
+GitHub cron is UTC. 6 posts/day on a small channel causes mutes; 3 at human hours doesn't.
+
+### 2. Source rotation (was: Trending always won)
+
+Posts now rotate **Trending → Search → Trending → Hacker News** on a deterministic daily slot,
+with the other sources as fallback if the primary returns nothing. Before this, `Search` and
+`HN` were dead weight — Trending is always first, so it always won.
+
+### 3. Quality gate
+
+Skips a repo when:
+
+| Rule | Default | Env var |
+|---|---|---|
+| fewer than N stars (GitHub) | 300 | `MIN_STARS` |
+| fewer than N points (Show HN) | 40 | `MIN_STARS_HN` |
+| description shorter than N chars | 25 | `MIN_DESC_CHARS` |
+| no README on the repo | — | (auto) |
+| title looks like `test`, `todo`, `wip`, `experiment` | — | (auto) |
+
+> **Bug found by the dry run:** every repo was skipped as "no README" — including `unsloth`.
+> Cause: GitHub's unauthenticated limit is 60 req/hour, returns `403`, and I was treating any
+> non-200 as "no README". Fixed: only `404` means no README, and the workflow now passes
+> `GITHUB_TOKEN` so the limit is 5,000/hour.
+
+### 4. LLM summaries (optional, free tier)
+
+Set `LLM_PROVIDER=groq` + `GROQ_API_KEY` (or `gemini` + `GEMINI_API_KEY`) as repo secrets and each
+post gains a rewritten 1–2 line summary plus a **"👤 Who it's for"** line, because raw GitHub
+descriptions are thin (`"Autonomous Hacking Agent for Red Team"`). No key → clean fallback to the
+description, no crash. Verified: `[llm] GROQ_API_KEY missing — skipping summaries`.
+
+### 5. Share button on every post
+
+`📂 Open Repo` · **`📤 Share`** · `🎁 Unlock the Free AI Vault` — a 1-tap share button forwards far
+better than a text CTA. The footer text CTA also rotates (1 in 3 posts says *"Forward to a dev
+friend"*), so it doesn't become wallpaper.
+
+### 6. Sunday digest
+
+`--digest` reads `data/history_cloud.json` (last 100 posts with metadata), keeps the last 7 days,
+sorts by stars, and posts a **top-5 roundup**. Verified output:
+
+```
+🗞 THIS WEEK IN FREE AI
+1. unslothai/unsloth — ⭐ 15,485
+   Fine-tunes LLMs 2x faster using 70% less VRAM.
+...
+📤 Forward this roundup to a dev friend
+```
+
+An item 30 days old was correctly excluded.
+
+### How to roll this out
+
+```bash
+cd ~/your-ai-radar
+~/Downloads/ai-telegram-growth-suite/sync_into_repo.sh ~/Downloads/ai-telegram-growth-suite
+./preflight.sh
+git add -A && git commit -m "phase 2: 3x/day cadence, rotation, quality gate, LLM summaries, share button, digest"
+git push
+```
+
+Then in **Settings → Secrets → Actions**, optionally add:
+
+| Secret | Value |
+|---|---|
+| `LLM_PROVIDER` | `groq` (or `gemini`) |
+| `GROQ_API_KEY` | free key from console.groq.com |
+
+`GITHUB_TOKEN` needs nothing — the workflow passes it automatically.
+
+Test without posting anything:
+
+```bash
+python3 cloud_runner.py --dry-run                 # shows the exact post it would send
+python3 cloud_runner.py --digest --dry-run        # shows the roundup
+python3 cloud_runner.py --dry-run --force-source hn   # try a specific source
+```

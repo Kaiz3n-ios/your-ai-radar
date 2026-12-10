@@ -1,22 +1,37 @@
+# ============================================================================
+#  wrangler.toml — ONLY used if you deploy with the CLI (`wrangler deploy`).
+#  You deploy by pasting worker.js in the Cloudflare dashboard, so this file is
+#  reference-only and nothing breaks if it is out of date.
+#
+#  If Cloudflare shows the banner
+#     "Update your Wrangler configuration with these changes to keep
+#      deployments in sync"
+#  that is just the dashboard offering to write this file for you. It is not an
+#  error and you can dismiss it. The ONLY case where it matters: if you later
+#  run `wrangler deploy` with a stale file, it would overwrite the dashboard
+#  settings. In that case copy the values below first.
+# ============================================================================
+
 name = "airadar-referral-bot"
 main = "worker.js"
 compatibility_date = "2024-11-01"
 
 # Free plan: 100,000 requests/day, no credit card required.
-# Create the KV namespace first:
-#   npx wrangler kv namespace create REFERRAL_KV
-# then paste the returned id below.
+# Get the id from: Cloudflare dashboard -> Storage & Databases -> KV ->
+# REFERRAL_KV -> "Namespace ID". Only needed for CLI deploys.
 [[kv_namespaces]]
 binding = "REFERRAL_KV"
 id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"
 
 [vars]
-TARGET_CHANNEL_USERNAME = "@YourAIChannel"
+TARGET_CHANNEL_ID = "-1005976225416"
+TARGET_CHANNEL_USERNAME = "@yourairadar"
 REQUIRED_INVITES = "3"
 VAULT_REWARD_TITLE = "The Ultimate Free AI Vault (132 tools)"
-VAULT_REWARD_URL = "https://your-username.github.io/ai-vault/"
+# VAULT_REWARD_URL: omit it on purpose. The Worker serves the vault itself at
+# <worker-url>/vault, so messages always have a working reward link.
 
-# Keep secrets OUT of this file — set them with:
-#   npx wrangler secret put BOT_TOKEN
-#   npx wrangler secret put WEBHOOK_SECRET
-#   npx wrangler secret put TARGET_CHANNEL_ID
+# Secrets are NEVER written here. Dashboard: Settings -> Variables and Secrets,
+# type "Secret". CLI equivalent:
+#   wrangler secret put BOT_TOKEN
+#   wrangler secret put WEBHOOK_SECRET

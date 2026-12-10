@@ -28,6 +28,7 @@ from pathlib import Path
 import httpx
 
 from modules.channel_resolver import resolve_channel_http
+from modules.llm_reply import JARGON, looks_jargony, parse_llm_reply
 from modules.content_engine import (
     DiscoveredItem,
     fetch_fresh_github_ai_repos,
@@ -285,7 +286,7 @@ async def summarize(item: DiscoveredItem) -> tuple[str, str]:
         print(f"[llm] summary failed ({exc.__class__.__name__}: {exc}) — using repo description")
         return "", ""
 
-    return parse_llm_reply(text)
+    return _summarise_reply(text)
 
 
 JARGON = (
@@ -294,34 +295,12 @@ JARGON = (
 )
 
 
-QUOTES = chr(34) + chr(39)
-
-
-def _clean_reply(value: str) -> str:
-    """Strip markdown/quote wrapping a model adds even when told not to."""
-    return value.strip().strip("`*_").strip(QUOTES).strip()
-
-
-def parse_llm_reply(text: str) -> tuple[str, str]:
-    """Pull {summary, who_for} out of a model reply. Tolerates fences and prose."""
-    match = re.search(r"\{.*\}", text or "", re.S)
-    if not match:
-        return "", ""
-    try:
-        data = json.loads(match.group(0))
-    except Exception:
-        return "", ""
-    summary = str(data.get("summary", "")).strip()
-    who_for = str(data.get("who_for", "")).strip()
-    # models like to ignore instructions — strip wrapping quotes/markdown
-    summary = _clean_reply(summary)
-    who_for = _clean_reply(who_for)
-    if len(summary) < 20:  # too weak to be useful
-        return "", ""
-    # second line of defence: if the model still leaked jargon, trim it out
-    if any(word in summary.lower() for word in JARGON):
+def _summarise_reply(text: str) -> tuple[str, str]:
+    """Keep the jargon warning here, delegating the parsing to modules.llm_reply."""
+    summary, who_for = parse_llm_reply(text)
+    if summary and looks_jargony(summary):
         print(f"[llm] summary still jargon-y, keeping it but flagging: {summary[:60]}…")
-    return summary[:200], who_for[:80]
+    return summary, who_for
 
 
 # ========================================================== source rotation
@@ -408,15 +387,15 @@ def build_digest(history: list[dict], channel: str) -> str:
             continue
         if ts >= week_ago:
             recent.append(h)
-    if not recent:
-        return ""
+    if len(recent) < 2:
+        return ""   # a one-item "roundup" is not worth a post
 
     recent.sort(key=lambda h: h.get("stars_int", 0), reverse=True)
     top = recent[:DIGEST_TOP_N]
     lines = [
         "🗞 <b>THIS WEEK IN FREE AI</b>",
         "",
-        f"<i>The {len(top)} tools our readers opened most this week.</i>",
+        f"<i>The {len(top)} biggest free AI tools we posted this week.</i>",
         "",
     ]
     for idx, h in enumerate(top, 1):

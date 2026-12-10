@@ -72,7 +72,14 @@ jobs:
         run: |
           git config user.name "ai-radar-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/seen_cloud.json data/history_cloud.json || true
+          mkdir -p data
+          # -f because data/* is gitignored except these two files; without it
+          # the add fails silently and dedupe never persists (the duplicate-post bug)
+          git add -f data/seen_cloud.json data/history_cloud.json
+          if [ -z "$(git ls-files data/)" ]; then
+            echo "::error::dedupe state is not tracked by git — check .gitignore"
+            exit 1
+          fi
           if git diff --staged --quiet; then
             echo "no state change to commit"
             exit 0

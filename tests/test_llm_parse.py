@@ -1,13 +1,16 @@
 """Parser regression tests for the LLM reply handling. Run: python3 tests/test_llm_parse.py"""
-import importlib.util
 import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))  # cloud_runner imports modules.*
-spec = importlib.util.spec_from_file_location("cr", ROOT / "cloud_runner.py")
-cr = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(cr)
+sys.path.insert(0, str(ROOT))
+# Import ONLY the stdlib-only parser: this test must pass on a machine where
+# httpx/bs4/telethon are not installed yet (fresh antiX before setup_antix.sh).
+from modules.llm_reply import parse_llm_reply as _parse   # noqa: E402
+
+
+class cr:  # tiny shim so the assertions below read naturally
+    parse_llm_reply = staticmethod(_parse)
 
 Q = chr(34)
 CASES = [

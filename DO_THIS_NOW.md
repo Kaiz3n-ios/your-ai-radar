@@ -922,3 +922,111 @@ laptop that dual-boots SysVinit and runit.
 | truncated token `123456789:AAH` | `BOT_TOKEN: too short (13 chars) — truncated paste?` |
 | start with no `.env` | refuses with exit 6 instead of crash-looping |
 | payload | 0 `__pycache__` entries, no `.env` |
+
+---
+
+## §22. "tests FAILED — not pushing" with no httpx installed
+
+```
+ModuleNotFoundError: No module named 'httpx'
+❌ tests FAILED — not pushing
+```
+
+Correct behaviour, wrong test. The parser test imported `cloud_runner.py`, which imports `httpx`
+at the top — so a laptop that has not run `setup_antix.sh` could not run a test about JSON parsing.
+Fixed in **1.8.1**:
+
+| Change | Effect |
+|---|---|
+| `modules/llm_reply.py` | the parser moved into a **stdlib-only** module (`re`, `json`) |
+| test imports that module only | passes on a machine with zero third-party packages |
+| `push_update.sh` prefers `./.venv/bin/python` | uses your venv when one exists |
+| `push_update.sh` treats `ModuleNotFoundError` as environment, not failure | prints the fix and continues instead of stranding a good release |
+
+Proof: the suite was run with `httpx`, `bs4`, `telethon`, `aiosqlite` and `dotenv` all blocked on
+`PYTHONPATH` — 9/9 parser tests still pass.
+
+Install the deps once, properly:
+
+```bash
+cd /opt/ai-telegram-growth-suite     # or wherever the suite lives
+sudo ./setup_antix.sh                # creates .venv and installs requirements
+# or, without a venv:
+python3 -m pip install --user -r requirements.txt
+```
+
+### If `push_update.sh` stops before committing
+
+It exits **before** `git commit`, so the freshly synced files are sitting in your working tree
+uncommitted. That is recoverable with three commands:
+
+```bash
+git status --short                # shows the synced files
+git add -A
+git commit -m "chore: suite <version>"
+git push
+```
+
+---
+
+## §23. Why dedupe never worked: `.gitignore` was eating the state
+
+```
+$ git show HEAD:data/seen_cloud.json
+fatal: path 'data/seen_cloud.json' does not exist in 'HEAD'
+```
+
+That line is the whole story. `.gitignore` contained:
+
+```
+data/            ← ignores the DIRECTORY
+data/seen_cloud.json
+```
+
+**Git cannot re-include a file whose parent directory is excluded.** So in every run since day one:
+
+1. `git add data/seen_cloud.json` → `The following paths are ignored`
+2. the `|| true` on that line swallowed the error
+3. `git diff --staged --quiet` was therefore true → `no state change to commit`
+4. the step exited **green**, and the dedupe file was never committed
+
+Green logs, zero persistence. That is why a manual run reposted the same repo, and why the
+history-recovery fix could not help: history was never committed either.
+
+### The fix (1.8.2)
+
+```diff
+-data/
+-data/seen_cloud.json
++# ignore data/* NOT data/ — git cannot re-include inside an excluded directory
++data/*
++!data/seen_cloud.json
++!data/history_cloud.json
+```
+
+Plus the workflow now refuses to fail silently:
+
+```yaml
+mkdir -p data
+git add -f data/seen_cloud.json data/history_cloud.json
+if [ -z "$(git ls-files data/)" ]; then
+  echo "::error::dedupe state is not tracked by git — check .gitignore"
+  exit 1
+fi
+```
+
+Verified in a real repo: `git check-ignore` shows `data/sub/junk.txt` still ignored while both state
+files stage cleanly, and the simulated save step produced:
+
+```
+[master 6b9e716] chore(state): update seen repos + post history
+ create mode 100644 data/history_cloud.json
+ create mode 100644 data/seen_cloud.json
+```
+
+### Consequence to expect
+
+Your `data/` directory starts empty, so **the next run posts a repo you may already have shown**
+(separate from the one you ran manually — nothing remembers it). From that run onward, dedupe is real.
+The Sunday digest also needs ≥2 posts in the last 7 days before it will publish, and it now says
+*"the N biggest free AI tools we posted this week"* instead of claiming view counts we cannot measure.

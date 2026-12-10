@@ -8,11 +8,14 @@
 *.session-journal
 secrets*.txt
 
-# Runtime data (referral counts, seen repos, drafts)
-data/
+# Runtime data (referral counts, drafts, sqlite)
+# NB: ignore data/* NOT data/ — git cannot re-include a file whose parent
+# directory is excluded, and the dedupe state MUST be committed.
+data/*
+!data/seen_cloud.json
+!data/history_cloud.json
 *.db
 *.db-journal
-data/seen_cloud.json
 
 # Python
 __pycache__/

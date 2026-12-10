@@ -730,3 +730,195 @@ interesting-but-obscure beats famous-but-known. Raise it when you want only head
 ```yaml
 MIN_STARS: "1000"    # .github/workflows/auto_radar.yml
 ```
+
+---
+
+## §19. `git push` rejected — why, and the permanent fix
+
+```
+! [rejected]  main -> main (fetch first)
+```
+
+Not a broken repo, not auth. **The Actions bot commits to `main` on every run**
+(`chore(state): update seen repos + post history`), so the remote moved while you were working.
+Your commit stayed local and safe.
+
+### One-time fix
+
+```bash
+cd ~/your-ai-radar
+git pull --no-rebase --no-edit origin main
+git push
+```
+
+Only if it reports a conflict in `data/*.json` (you'd have to have committed state files):
+
+```bash
+git checkout --theirs -- data/     # in a MERGE, --theirs = the remote = correct
+git add data/ && git commit --no-edit && git push
+```
+
+`--theirs` and `--ours` **invert inside a rebase** — that's the trap. Prefer a merge when resolving
+by hand.
+
+### Permanent fix — `push_update.sh`
+
+```bash
+./push_update.sh "$HOME/Downloads/ai-telegram-growth-suite-1.6.1"
+```
+
+fetch → rebase your work onto the bot's state commit → sync files → preflight → parser tests →
+commit → push → auto-retry if the bot lands another commit mid-flight.
+
+Conflicts on `data/*.json` are resolved automatically in favour of GitHub's copy (it's machine
+state; the newest wins). A conflict in a real source file stops the script instead of guessing.
+
+Rehearsed against real git repos:
+
+| Scenario | Result |
+|---|---|
+| local commit pending, bot pushed meanwhile | rebased, pushed, bot state preserved |
+| both sides edited `data/seen_cloud.json` | auto-resolved, remote kept `BOT-WINS` |
+| nothing to do | exits clean, no empty commit |
+| wrong branch name | tells you the remote's default branch, doesn't blame SSH |
+| real SSH failure | separate message with `ssh-keygen` guidance |
+
+The workflow's own push now also rebases and retries, so the bot can't lose state to a race either.
+
+---
+
+## §20. No scheduled run, then a duplicate post — two different failures
+
+### Root cause A: the schedule never fires (manual works)
+
+A `schedule:` trigger **only runs from the repository's default branch.** Manual
+`workflow_dispatch` runs from whatever branch you pick — which is exactly why manual worked and
+the clock never did. Check it:
+
+```bash
+cd ~/your-ai-radar
+git remote show origin | grep "HEAD branch"      # must print: HEAD branch: main
+git show origin/main:.github/workflows/auto_radar.yml | grep -A3 "schedule:"
+```
+
+If `HEAD branch` says **master** while your workflow lives on **main**, that is the whole bug.
+Fix in the browser: **Settings → Branches → Default branch → main**, or switch the local branch:
+`git branch -m main` then push.
+
+Three other things that stop the clock, in order of likelihood:
+
+| Check | Where | Fix |
+|---|---|---|
+| `This workflow is disabled` banner | Actions → the workflow page | click **Enable workflow** |
+| Actions off for the repo | Settings → Actions → General | **Allow all actions** |
+| Workflow permissions = read-only | Settings → Actions → General → Workflow permissions | set **Read and write** (read-only silently breaks every state push) |
+
+After the corrected file lands on the default branch, GitHub registers the cron within about an
+hour. Nothing to click.
+
+### Root cause B: the duplicate post
+
+`data/seen_cloud.json` is your dedupe file, and it is only updated if the **last step** of the run
+succeeds. A rejected `git push` there means the dedupe file never moves — so the next run sees
+today's repo as new and posts it again. Three fixes in 1.7.0:
+
+| Fix | What it does |
+|---|---|
+| `if: always()` on the save step (your suggestion) | state is committed even when the post step exploded |
+| `try/finally` in `cloud_runner.py` | same guarantee inside Python: a mid-run `400` still saves the posts that did succeed, and prints `::warning::` when nothing was published |
+| **dedupe recovered from `history_cloud.json`** | even if the state commit fails again, any repo posted in the last 14 days is skipped. Prints `[dedupe] recovered N key(s) from history — seen file was stale` |
+| `concurrency: ai-radar-publish` | a manual run and a scheduled run can no longer race and both post the same repo |
+
+Verified: stale seen file + one history entry → the repo was skipped and a *different* repo posted.
+Simulated Telegram `400` mid-run → state still written, warning emitted, exit 0.
+
+### Root cause C (your second suggestion, adopted)
+
+`17 4,10,16 * * *` instead of `0 4,10,16 * * *`. Every workflow on GitHub that wants "the top of
+the hour" queues at the same second; `:17` misses that herd, so the run starts closer to on time.
+Digest moved to `23 17 * * 0`. New posting times: **07:17 / 13:17 / 19:17 EAT**.
+
+### Escape hatch
+
+```bash
+python3 cloud_runner.py --allow-repeat --dry-run     # ignore dedupe on purpose
+```
+
+---
+
+## §21. The .deb and init systems — SysVinit *or* runit, never systemd
+
+**Short answer: you run neither, because you don't need the .deb for what's live now.** Engine 1 runs
+in GitHub Actions, Engine 2 runs on Cloudflare. The `.deb` is only for **local** use: Engine 3
+(MTProto keyword listener), `airadar doctor`, and running the bot on the laptop by hand.
+
+**Second short answer: if you do install it, it works under both.** No systemd anywhere. As of
+1.8.0 the package ships real init integration and a single `airadar` command that detects which one
+your boot uses.
+
+### What it installs
+
+| Path | What it is |
+|---|---|
+| `/usr/bin/airadar` | the only command you need — start/stop/status/logs/doctor |
+| `/etc/init.d/airadar` | SysVinit service (antiX and Debian default) |
+| `/etc/sv/airadar/run` + `finish` | runit service, 5 s backoff so a crash loop can't spin the CPU |
+| `/etc/sv/airadar/log/run` | `svlogd` logging into `/var/log/airadar/` |
+| `/etc/default/airadar` | `AIRADAR_HOME`, `AIRADAR_USER`, `AIRADAR_ARGS` |
+
+`postinst` registers with `update-rc.d` **and** links `/etc/sv/airadar` into whichever runit service
+directory exists (`/etc/service`, `/var/service`, or `/etc/runit/runsvdir/default`). It never starts
+anything on its own.
+
+### Which am I on?
+
+```bash
+airadar status
+```
+→ `init system: sysv` or `init system: runit` (or `none` if you run it from a folder without
+installing). That single line decides which commands below apply.
+
+### AntiX / Debian with SysVinit
+
+```bash
+sudo dpkg -i ai-telegram-growth-suite_1.8.0_all.deb
+cd /opt/ai-telegram-growth-suite
+sudo ./setup_antix.sh        # creates .venv
+sudo ./set_secrets.sh        # paste a LIVE bot token (hidden input)
+airadar doctor               # must end: doctor: all checks passed
+sudo airadar start
+sudo service airadar status  # or: /etc/init.d/airadar status
+```
+Survives reboot via the `2 3 4 5` runlevels. Logs: `/var/log/airadar.log`.
+
+### AntiX booted with runit
+
+```bash
+sudo dpkg -i ai-telegram-growth-suite_1.8.0_all.deb
+airadar status               # → init system: runit
+sudo sv up airadar
+sudo sv status airadar       # → run: airadar: (pid 1234) 3s
+sudo sv down airadar
+sudo tail -f /var/log/airadar/current
+```
+If `postinst` says it could not find a service directory, link it yourself:
+`sudo ln -s /etc/sv/airadar /etc/service/airadar`.
+
+### Why the pairing works
+
+SysVinit and runit both just need a script that runs in the foreground — the init script daemonises
+`main.py` with a pidfile, and runit's `run` script `exec`s it and supervises the exit. No `.service`
+units, no `systemctl`, no dbus. `airadar` chooses at runtime, so the same package is correct on a
+laptop that dual-boots SysVinit and runit.
+
+### Verified, not assumed
+
+| Test | Result |
+|---|---|
+| every shipped script `bash -n` / `sh -n` | pass |
+| SysVinit start → status → stop against a stub app | pid tracked, log written, clean stop, `status` exit 0 then 3 |
+| runit `run` script | execs the app, stays in foreground (killed by timeout = correct) |
+| `airadar doctor` on a fake install | detects missing venv, reports token shape `123456…t_00 (43 chars)` |
+| truncated token `123456789:AAH` | `BOT_TOKEN: too short (13 chars) — truncated paste?` |
+| start with no `.env` | refuses with exit 6 instead of crash-looping |
+| payload | 0 `__pycache__` entries, no `.env` |

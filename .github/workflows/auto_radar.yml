@@ -4,17 +4,24 @@ name: 24/7 Auto AI Repo Radar (Free Cloud Cron)
 # GitHub cron is UTC. If you move timezones, shift these numbers.
 on:
   schedule:
-    - cron: "0 4,10,16 * * *"    # 07:00, 13:00, 19:00 EAT — 3 posts/day
-    - cron: "0 17 * * 0"         # Sundays 20:00 EAT — weekly digest
+    - cron: "17 4,10,16 * * *"    # 07:00, 13:00, 19:00 EAT — 3 posts/day
+    - cron: "23 17 * * 0"         # Sundays 20:00 EAT — weekly digest
   workflow_dispatch:             # manual "Run workflow" button
 
 # Needed so the job can commit the dedupe + history files back to the repo
 permissions:
   contents: write
 
+# A scheduled run and a manual run firing together both load the same
+# seen_cloud.json, so both post the same repo. Serialise them.
+concurrency:
+  group: ai-radar-publish
+  cancel-in-progress: false
+
 jobs:
   radar:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,7 +36,7 @@ jobs:
 
       # ---------------------------------------------------------------- digest
       - name: Post weekly digest (Sundays only)
-        if: github.event.schedule == '0 17 * * 0'
+        if: github.event.schedule == '23 17 * * 0'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           BOT_USERNAME: ${{ secrets.BOT_USERNAME }}
@@ -39,7 +46,7 @@ jobs:
 
       # ------------------------------------------------------------- daily post
       - name: Scrape & publish one fresh AI repo
-        if: github.event.schedule != '0 17 * * 0'
+        if: github.event.schedule != '23 17 * * 0'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           BOT_USERNAME: ${{ secrets.BOT_USERNAME }}
@@ -61,13 +68,19 @@ jobs:
 
       # -------------------------------------------------- keep state in the repo
       - name: Save dedupe + history back to repo
+        if: always()          # a failed post must not cost us the dedupe file
         run: |
           git config user.name "ai-radar-bot"
           git config user.email "bot@users.noreply.github.com"
           git add data/seen_cloud.json data/history_cloud.json || true
           if git diff --staged --quiet; then
             echo "no state change to commit"
-          else
-            git commit -m "chore(state): update seen repos + post history"
-            git push
+            exit 0
+          fi
+          git commit -m "chore(state): update seen repos + post history"
+          # a human push can land between our checkout and this push; don't lose state
+          if ! git push; then
+            echo "push rejected — rebasing onto the newer remote and retrying"
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
+            git push || echo "::warning::state not saved this run (post was still published)"
           fi

@@ -64,6 +64,31 @@ def save_seen(seen: set[str]) -> None:
     SEEN_FILE.write_text(json.dumps(sorted(seen)[-2000:], indent=2), encoding="utf-8")
 
 
+def recent_history_keys(history: list[dict], days: int = 14) -> set[str]:
+    """Keys posted recently, recovered from history.
+
+    Belt and braces: if the state commit ever fails (rejected push, read-only
+    token), seen_cloud.json goes stale and the next run reposts the same repo.
+    history carries the same keys with timestamps, so dedupe from both.
+    """
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    keys: set[str] = set()
+    for entry in history:
+        key = (entry or {}).get("key")
+        if not key:
+            continue
+        try:
+            ts = dt.datetime.fromisoformat(str(entry.get("ts", "")))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=dt.timezone.utc)
+        except Exception:
+            keys.add(key)  # unparseable timestamp: assume recent
+            continue
+        if ts >= cutoff:
+            keys.add(key)
+    return keys
+
+
 def load_history() -> list[dict]:
     if not HISTORY_FILE.exists():
         return []
@@ -462,6 +487,8 @@ async def main() -> None:
     ap.add_argument("--dry-run", action="store_true", help="print, do not post")
     ap.add_argument("--force-source", choices=list(FETCHERS), default=None)
     ap.add_argument("--test-llm", action="store_true", help="prove the LLM key works, then exit")
+    ap.add_argument("--allow-repeat", action="store_true",
+                    help="ignore dedupe (repost something on purpose, e.g. after a failed state save)")
     args = ap.parse_args()
 
     if args.test_llm:
@@ -507,8 +534,17 @@ async def main() -> None:
     else:
         channel_id = "@dryrun"
 
-    seen = load_seen()
     history = load_history()
+    seen = load_seen()
+    if args.allow_repeat:
+        print(f"[dedupe] --allow-repeat: ignoring {len(seen)} seen keys")
+        seen = set()
+    else:
+        recovered = recent_history_keys(history) - seen
+        if recovered:
+            print(f"[dedupe] recovered {len(recovered)} key(s) from history — "
+                  f"seen file was stale, so state saving has been failing")
+        seen |= recovered
     items, primary = await discover(args.force_source)
     print(f"[source] primary={primary} · candidates={len(items)}")
     if not items:
@@ -516,60 +552,70 @@ async def main() -> None:
         return
 
     posted = 0
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        for item in items:
-            if item.item_key in seen:
-                continue
-
-            ok, reason = passes_quality(item)
-            if not ok:
-                print(f"[skip] {item.title}: {reason}")
-                continue
-
-            # one API call, only for the item we're about to publish
-            if item.source.startswith("github") and item.title.count("/") == 1:
-                if not await has_readme(item.title, client):
-                    print(f"[skip] {item.title}: no README")
+    failed = 0
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for item in items:
+                if item.item_key in seen:
+                    print(f"[skip] {item.title}: already posted")
                     continue
 
-            if LLM_PROVIDER:
-                item.summary, item.who_for = await summarize(item)
-                if item.summary:
-                    print(f"[llm] {item.summary[:70]}…")
+                ok, reason = passes_quality(item)
+                if not ok:
+                    print(f"[skip] {item.title}: {reason}")
+                    continue
 
-            html_text = format_telegram_post(item, channel_username)
-            await send(
-                bot_token,
-                channel_id,
-                html_text,
-                build_keyboard(item, bot_username, (aff_text, aff_url)),
-                args.dry_run,
-            )
+                # one API call, only for the item we're about to publish
+                if item.source.startswith("github") and item.title.count("/") == 1:
+                    if not await has_readme(item.title, client):
+                        print(f"[skip] {item.title}: no README")
+                        continue
 
-            seen.add(item.item_key)
-            history.append(
-                {
-                    "key": item.item_key,
-                    "title": item.title,
-                    "url": item.url,
-                    "stars": item.stars,
-                    "stars_int": item.stars_int,
-                    "language": item.language,
-                    "source": item.source,
-                    "summary": item.summary,
-                    "description": item.description,
-                    "ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-                }
-            )
-            posted += 1
-            print(f"[posted] {item.title}")
+                if LLM_PROVIDER:
+                    item.summary, item.who_for = await summarize(item)
+                    if item.summary:
+                        print(f"[llm] {item.summary[:70]}…")
 
-            if posted >= max_posts:
-                break
+                html_text = format_telegram_post(item, channel_username)
+                await send(
+                    bot_token,
+                    channel_id,
+                    html_text,
+                    build_keyboard(item, bot_username, (aff_text, aff_url)),
+                    args.dry_run,
+                )
 
-    if not args.dry_run:
-        save_seen(seen)
-        save_history(history)
+                seen.add(item.item_key)
+                history.append(
+                    {
+                        "key": item.item_key,
+                        "title": item.title,
+                        "url": item.url,
+                        "stars": item.stars,
+                        "stars_int": item.stars_int,
+                        "language": item.language,
+                        "source": item.source,
+                        "summary": item.summary,
+                        "description": item.description,
+                        "ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                    }
+                )
+                posted += 1
+                print(f"[posted] {item.title}")
+
+                if posted >= max_posts:
+                    break
+    except Exception as exc:
+        failed += 1
+        print(f"[error] run stopped early ({exc.__class__.__name__}: {exc}) — "
+              f"state of the {posted} successful post(s) will still be saved")
+    finally:
+        if not args.dry_run:
+            save_seen(seen)
+            save_history(history)
+            print(f"[state] saved seen={len(seen)} history={len(history)}")
+        if posted == 0:
+            print("::warning::no post published this run — check the [skip]/[source] lines above")
     print(f"[done] posted={posted} · seen={len(seen)} · history={len(history)}")
 
 

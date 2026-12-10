@@ -37,6 +37,7 @@ from modules.content_engine import (
 )
 
 BASE = Path(__file__).resolve().parent
+VERSION = (BASE / "VERSION").read_text(encoding="utf-8").strip() if (BASE / "VERSION").exists() else "dev"
 SEEN_FILE = BASE / "data" / "seen_cloud.json"
 HISTORY_FILE = BASE / "data" / "history_cloud.json"
 
@@ -127,6 +128,40 @@ SUMMARY_PROMPT = (
 )
 
 
+# Gemini model strings rot fast: gemini-2.0-flash was SHUT DOWN 2026-06-01 and
+# gemini-2.5-flash is routed away as of 2026-12-01. Never hardcode one name —
+# try newest -> older aliases, use the first that answers.
+GEMINI_CHAIN = [
+    "gemini-3.5-flash-lite",   # current cheap/fast tier (2.5-flash's successor)
+    "gemini-3.8-flash",        # current general tier
+    "gemini-flash-latest",     # rolling alias, survives renames
+    "gemini-2.5-flash-lite",   # last resort if the key has legacy access
+]
+
+
+def gemini_models() -> list[str]:
+    """LLM_MODEL override first, then the fallback chain (deduped, order kept)."""
+    override = os.getenv("LLM_MODEL", "").strip()
+    chain = [override] if override else []
+    chain += [m for m in GEMINI_CHAIN if m not in chain]
+    return chain
+
+
+def gemini_hint(status: int, body: str) -> str:
+    """Map a Gemini failure to a concrete fix, so logs are actionable."""
+    if status == 400 and "API_KEY_INVALID" in body:
+        return "key rejected — wrong key, or it was revoked at aistudio.google.com/apikey"
+    if status == 403:
+        return "key lacks permission — check the Generative Language API is enabled for its project"
+    if status == 404:
+        return "model retired/unknown — trying the next model in the chain"
+    if status == 429:
+        return "free-tier quota hit (requests/day) — summaries pause, posts continue"
+    if status >= 500:
+        return "Google-side error — temporary, posts continue without summaries"
+    return "unexpected response"
+
+
 async def summarize(item: DiscoveredItem) -> tuple[str, str]:
     """Free-tier LLM summary. Returns ("","") when unavailable — never raises."""
     if LLM_PROVIDER not in ("groq", "gemini"):
@@ -162,18 +197,54 @@ async def summarize(item: DiscoveredItem) -> tuple[str, str]:
                 if not key:
                     print("[llm] GEMINI_API_KEY missing — skipping summaries")
                     return "", ""
-                model = os.getenv("LLM_MODEL", "gemini-2.0-flash")
-                r = await client.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    params={"key": key},
-                    json={
-                        "systemInstruction": {"parts": [{"text": SUMMARY_PROMPT}]},
-                        "contents": [{"parts": [{"text": user_msg}]}],
-                        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 200},
-                    },
-                )
-                r.raise_for_status()
-                text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                # key travels in a header, never the URL: httpx error messages
+                # quote the full URL, which would leak the key into Actions logs.
+                last_err = ""
+                for model in gemini_models():
+                    try:
+                        r = await client.post(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                            headers={"x-goog-api-key": key},
+                            json={
+                                "systemInstruction": {"parts": [{"text": SUMMARY_PROMPT}]},
+                                "contents": [{"parts": [{"text": user_msg}]}],
+                                "generationConfig": {
+                                    "temperature": 0.3,
+                                    "maxOutputTokens": 512,  # room for thinking models
+                                },
+                            },
+                        )
+                    except httpx.HTTPError as net_exc:
+                        last_err = f"{net_exc.__class__.__name__}"
+                        print(f"[llm] {model}: network error ({last_err})")
+                        continue
+
+                    if r.status_code != 200:
+                        body = r.text[:400]
+                        last_err = f"HTTP {r.status_code}"
+                        print(f"[llm] {model}: HTTP {r.status_code} — {gemini_hint(r.status_code, body)}")
+                        continue
+
+                    data = r.json()
+                    cands = data.get("candidates") or []
+                    if not cands:
+                        block = (data.get("promptFeedback") or {}).get("blockReason", "no candidates")
+                        last_err = str(block)
+                        print(f"[llm] {model}: empty response ({block})")
+                        continue
+                    parts = (cands[0].get("content") or {}).get("parts") or []
+                    # join every text part; skip thought parts that carry no text
+                    text = "".join(pt.get("text", "") for pt in parts).strip()
+                    if not text:
+                        finish = cands[0].get("finishReason", "?")
+                        last_err = f"no text (finishReason={finish})"
+                        print(f"[llm] {model}: no text (finishReason={finish})")
+                        continue
+                    print(f"[llm] {model}: ok")
+                    break
+                else:
+                    print(f"[llm] all models failed ({last_err}) — using repo description")
+                    return "", ""
     except Exception as exc:
         print(f"[llm] summary failed ({exc.__class__.__name__}: {exc}) — using repo description")
         return "", ""
@@ -308,12 +379,61 @@ def build_digest(history: list[dict], channel: str) -> str:
 
 
 # ====================================================================== main
+async def llm_selftest() -> None:
+    """Prove the configured provider+key actually produce a summary. Exit 2 on failure."""
+    global LLM_PROVIDER
+    LLM_PROVIDER = (os.getenv("LLM_PROVIDER", "") or "").strip().lower()
+    print(f"[test-llm] provider = {LLM_PROVIDER or '(unset)'}")
+    if LLM_PROVIDER not in ("groq", "gemini"):
+        print("[test-llm] ❌ LLM_PROVIDER must be 'gemini' or 'groq'")
+        raise SystemExit(2)
+
+    key_name = "GEMINI_API_KEY" if LLM_PROVIDER == "gemini" else "GROQ_API_KEY"
+    key = os.getenv(key_name, "").strip()
+    if not key:
+        print(f"[test-llm] ❌ {key_name} is empty")
+        raise SystemExit(2)
+    masked = f"{key[:6]}…{key[-4:]}" if len(key) > 12 else "(too short — likely truncated)"
+    print(f"[test-llm] {key_name} = {masked} ({len(key)} chars)")
+    if len(key) < 30:
+        print("[test-llm] ⚠️  Gemini keys are ~39 chars; this looks cut off")
+
+    if LLM_PROVIDER == "gemini":
+        print(f"[test-llm] model chain = {', '.join(gemini_models())}")
+
+    sample = DiscoveredItem(
+        item_key="gh:test/unsloth",
+        source="github_trending",
+        title="unslothai/unsloth",
+        description="Fine-tune and train LLMs 2x faster with 70% less VRAM. Supports Llama, Mistral, Gemma, Qwen.",
+        url="https://github.com/unslothai/unsloth",
+        stars="15,485",
+        language="Python",
+        stars_int=15485,
+    )
+    summary, who_for = await summarize(sample)
+    if summary:
+        print("[test-llm] ✅ working")
+        print(f"[test-llm]   summary : {summary}")
+        print(f"[test-llm]   who_for : {who_for or '(empty)'}")
+        raise SystemExit(0)
+    print("[test-llm] ❌ no summary produced — see the [llm] lines above for the reason")
+    raise SystemExit(2)
+
+
 async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--digest", action="store_true", help="post the weekly roundup instead")
     ap.add_argument("--dry-run", action="store_true", help="print, do not post")
     ap.add_argument("--force-source", choices=list(FETCHERS), default=None)
+    ap.add_argument("--test-llm", action="store_true", help="prove the LLM key works, then exit")
     args = ap.parse_args()
+
+    if args.test_llm:
+        await llm_selftest()
+        return
+
+    print(f"[suite] v{VERSION} · cadence 3/day · rotation · quality gate · digest")
 
     bot_token = os.getenv("BOT_TOKEN", "").strip()
     channel_target = (

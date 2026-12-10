@@ -1,0 +1,32 @@
+name: LLM Key Check
+
+# Proves LLM_PROVIDER + GEMINI_API_KEY / GROQ_API_KEY actually work — using the
+# secrets already stored in this repo, so the key never has to leave GitHub.
+# Actions → LLM Key Check → Run workflow. Takes ~15 seconds. Posts nothing.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install httpx beautifulsoup4
+
+      - name: Test the LLM key
+        env:
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python cloud_runner.py --test-llm

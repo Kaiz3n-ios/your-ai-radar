@@ -587,3 +587,100 @@ python3 cloud_runner.py --dry-run                 # shows the exact post it woul
 python3 cloud_runner.py --digest --dry-run        # shows the roundup
 python3 cloud_runner.py --dry-run --force-source hn   # try a specific source
 ```
+
+---
+
+## §16. Auth: SSH (your setup) vs HTTPS
+
+You have git configured over **SSH**, which means: **no token, no password, no PAT.** Clone with
+the `git@github.com:` URL instead of `https://`. That's the entire fix — the
+`Invalid username or token` error came from git trying HTTPS with a stale stored token.
+
+```bash
+# 1. confirm the key is accepted (exit code 1 is SUCCESS here — GitHub gives no shell)
+ssh -T git@github.com
+
+# 2. clone over SSH
+cd ~
+git clone git@github.com:Kaiz3n-ios/your-ai-radar.git
+cd your-ai-radar
+
+# 3. already have a clone pointing at HTTPS? just switch the remote:
+git remote set-url origin git@github.com:Kaiz3n-ios/your-ai-radar.git
+git remote -v      # should show git@github.com:...
+```
+
+`./fix_git_auth.sh` only helps HTTPS users — if you're on SSH you don't need it at all.
+
+### Checking which release you have
+
+```bash
+SUITE="/home/Dav3/Downloads/ai-telegram-growth-suite (6)/ai-telegram-growth-suite"
+cat "$SUITE/VERSION" 2>/dev/null || echo "OLDER THAN 1.4.0 — re-download the zip"
+grep -q -- "--digest" "$SUITE/cloud_runner.py" && echo "phase 2 present" || echo "phase 2 MISSING"
+```
+
+`No such file or directory` when running any helper script simply means your unzipped copy predates
+that script. Re-download `ai-telegram-growth-suite.zip`, unzip, and point `SUITE` at the new folder —
+don't reuse the `(6)` one.
+
+---
+
+## §17. Gemini: your key is fine, the model name was dead
+
+You set `LLM_PROVIDER=gemini` + `GEMINI_API_KEY`. Both were needed — but the code asked for
+**`gemini-2.0-flash`, which Google shut down on 2026-06-01.** Your key was never the problem; the
+request would have failed every single time and every post would have quietly fallen back to the raw
+GitHub description. Fixed in **1.5.0**.
+
+### What changed
+
+| Was | Now |
+|---|---|
+| one hardcoded model `gemini-2.0-flash` (dead) | fallback chain: `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` |
+| key in the URL (`?key=…`) | key in an `x-goog-api-key` header — httpx error messages quote the full URL, so the old form could have written your key into the Actions log |
+| any failure = one vague line | actionable mapping: `API_KEY_INVALID` → wrong/revoked key · `429` → daily quota · `404` → model retired, try next · `5xx` → temporary |
+| `maxOutputTokens: 200` | `512`, so newer "thinking" models can't burn the whole budget and return empty text |
+| parsed `parts[0]` blindly | joins all text parts, and treats an empty answer as a failure and tries the next model |
+
+Model strings rot on a schedule — the 2.5 family was rerouted on **2026-12-01**, nine days ago. This
+is why the name is now a list, not a constant.
+
+### Prove it in 15 seconds (no key handling, posts nothing)
+
+**Actions → LLM Key Check → Run workflow.** It runs inside GitHub using your stored secret:
+
+```
+[test-llm] provider = gemini
+[test-llm] GEMINI_API_KEY = AIzaSy…7890 (39 chars)
+[test-llm] model chain = gemini-3.5-flash-lite, gemini-3.8-flash, gemini-flash-latest, gemini-2.5-flash-lite
+[llm] gemini-3.5-flash-lite: ok
+[test-llm] ✅ working
+[test-llm]   summary : Fine-tunes LLMs 2x faster using 70% less VRAM...
+[test-llm]   who_for : devs training LLMs on a single GPU
+```
+
+Diagnosed with a deliberately invalid key on our side, so the failure path is verified too:
+
+```
+[llm] gemini-3.5-flash-lite: HTTP 400 — key rejected — wrong key, or it was revoked
+[test-llm] ❌ no summary produced
+```
+
+Or locally, if you have the key handy:
+
+```bash
+LLM_PROVIDER=gemini GEMINI_API_KEY='AIza…' python3 cloud_runner.py --test-llm
+```
+
+### Failure modes, translated
+
+| Output | Meaning | Fix |
+|---|---|---|
+| `API_KEY_INVALID` on all models | key wrong / revoked / truncated | regenerate at aistudio.google.com/apikey |
+| `429 RESOURCE_EXHAUSTED` | free-tier requests-per-day used up | posts keep publishing without summaries; shorten chain or raise quota |
+| `403 PERMISSION_DENIED` | Generative Language API not enabled for the key's project | enable it in Google Cloud console for that project |
+| `404` then success | old model retired | nothing — the chain moved on |
+
+**A broken LLM never blocks a post.** Verified: with a bad key the run still produced a full post
+using the GitHub description. Summaries are an upgrade, not a dependency.

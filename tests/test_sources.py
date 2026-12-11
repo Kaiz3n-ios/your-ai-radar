@@ -1,13 +1,18 @@
 """Offline tests for source rotation, fallback behaviour, and HN parsing."""
 import asyncio
 import io
+import pathlib
+import sys
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import cloud_runner as cr
-import modules.content_engine as ce
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import cloud_runner as cr  # noqa: E402
+import modules.content_engine as ce  # noqa: E402
 
 
 def make_item(key, source):

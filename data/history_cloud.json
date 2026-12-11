@@ -22,5 +22,17 @@
     "summary": "Run large AI models on AWS Trainium chips with this open-source engine designed for fast and efficient text generation.",
     "description": "Trending community launch on Hacker News (8 dev comments).",
     "ts": "2026-12-11T06:56:07+00:00"
+  },
+  {
+    "key": "gh:magnitudedev/magnitude",
+    "title": "magnitudedev/magnitude",
+    "url": "https://github.com/magnitudedev/magnitude",
+    "stars": "16,882",
+    "stars_int": 0,
+    "language": "Rust",
+    "source": "github_trending",
+    "summary": "Run massive AI models on your everyday Mac or PC by splitting them across your graphics card, system memory, and storage drive.",
+    "description": "Open source inference engine that spreads models across your GPU, RAM, and SSD so they run on everyday Macs and PCs. Works on Apple Silicon, NVIDIA, AMD, Intel, or just a CPU.",
+    "ts": "2026-12-11T07:25:05+00:00"
   }
 ]

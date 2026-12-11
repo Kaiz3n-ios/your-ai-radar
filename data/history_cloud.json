@@ -58,5 +58,17 @@
     "summary": "Use pre-built digital assistant skills from Salesforce to create custom applications faster with any AI tool.",
     "description": "Salesforce's curated collection of agent skills for building applications. Optimized for Agentforce Vibes, compatible with all AI tools.",
     "ts": "2026-12-11T07:28:31+00:00"
+  },
+  {
+    "key": "gh:ccch1mneyyy/dsh-go",
+    "title": "ccch1mneyyy/dsh-Go",
+    "url": "https://github.com/ccch1mneyyy/dsh-Go",
+    "stars": "46,286",
+    "stars_int": 46286,
+    "language": "Dart",
+    "source": "github_search",
+    "summary": "Run a powerful AI directly on your phone or use it to remote control your computer.",
+    "description": "dsh-go \u2014 DeepSeek Harness \u88c5\u8fdb\u53e3\u888b\uff1a\u624b\u673a\u672c\u673a\u8fd0\u884c\uff0c\u4e5f\u80fd\u9065\u63a7\u4f60\u7684\u7535\u8111\u3002",
+    "ts": "2026-12-11T16:17:24+00:00"
   }
 ]

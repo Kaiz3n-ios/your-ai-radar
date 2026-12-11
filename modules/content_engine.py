@@ -6,6 +6,9 @@ from dataclasses import dataclass
 import httpx
 from bs4 import BeautifulSoup
 
+HN_MIN_POINTS = int(os.getenv("HN_MIN_POINTS", "25"))
+HN_HITS_PER_PAGE = int(os.getenv("HN_HITS_PER_PAGE", "10"))
+
 AI_KEYWORDS = {
     "ai", "llm", "gpt", "agent", "agents", "rag", "ollama", "mcp", "openai",
     "claude", "anthropic", "deepseek", "qwen", "llama", "mistral", "diffusion",
@@ -181,8 +184,8 @@ async def fetch_hackernews_ai_gems(limit: int = 4, max_age_days: int = 7) -> lis
         "https://hn.algolia.com/api/v1/search_by_date"
         "?query=%22Show%20HN%22%20(AI%20OR%20LLM%20OR%20Open%20Source)"
         "&tags=story"
-        f"&numericFilters=points>25,created_at_i>{int((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=max_age_days)).timestamp())}"
-        "&hitsPerPage=10"
+        f"&numericFilters=points>{HN_MIN_POINTS},created_at_i>{int((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=max_age_days)).timestamp())}"
+        f"&hitsPerPage={HN_HITS_PER_PAGE}"
     )
     items: list[DiscoveredItem] = []
 
@@ -192,7 +195,10 @@ async def fetch_hackernews_ai_gems(limit: int = 4, max_age_days: int = 7) -> lis
             raise RuntimeError(f"Hacker News API HTTP {resp.status_code}")
         data = resp.json()
 
-    for hit in data.get("hits", []):
+    hits = data.get("hits", [])
+    top_points = max((hit.get("points") or 0 for hit in hits), default=0)
+
+    for hit in hits:
         story_url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
         title = hit.get("title", "").replace("Show HN:", "").strip()
         points = hit.get("points", 0)
@@ -216,6 +222,7 @@ async def fetch_hackernews_ai_gems(limit: int = 4, max_age_days: int = 7) -> lis
         if len(items) >= limit:
             break
 
+    print(f"[hn] {len(hits)} raw hits (top {top_points} pts); {len(items)} after niche filter")
     return items
 
 

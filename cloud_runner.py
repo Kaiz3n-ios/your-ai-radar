@@ -677,7 +677,8 @@ async def main() -> None:
                     break
     except Exception as exc:
         failed += 1
-        print(f"[error] run stopped early ({exc.__class__.__name__}: {exc}) — "
+        msg = str(exc).replace(bot_token, "***") if bot_token else str(exc)
+        print(f"[error] run stopped early ({exc.__class__.__name__}: {msg}) — "
               f"state of the {posted} successful post(s) will still be saved")
     finally:
         if not args.dry_run:

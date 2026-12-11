@@ -23,7 +23,7 @@
  *   /webhook          Telegram updates (POST, secret header verified)
  */
 
-const BUILD = "1.10.3";   // bump when you paste a new worker.js — visible at /health
+const BUILD = "1.10.5";   // bump when you paste a new worker.js — visible at /health
 const ROUTES = ["/", "/vault", "/health", "/selftest", "/setup-webhook", "/webhook", "/cron-selftest", "/cron-run"];
 
 const VAULT_HTML = __VAULT_HTML__;

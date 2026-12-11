@@ -330,7 +330,9 @@ passed_envs = set(re.findall(r"^\s+([A-Z][A-Z0-9_]{2,}):", save_step + wf, re.M)
 code = "\n".join(p.read_text(encoding="utf-8", errors="ignore")
                  for p in [ROOT / "cloud_runner.py", ROOT / "config.py"]
                  + sorted((ROOT / "modules").glob("*.py")))
-IGNORE = {"GITHUB_TOKEN", "GITHUB_REF_NAME", "ACTIONS_STEP_DEBUG"}
+# env vars consumed by the workflow's own shell, not by Python
+IGNORE = {"GITHUB_TOKEN", "GITHUB_REF_NAME", "ACTIONS_STEP_DEBUG",
+          "EVENT", "SCHEDULE", "REFNAME", "DEFAULT_BRANCH", "GH_TOKEN", "REPO"}
 unknown = sorted(e for e in passed_envs if e not in IGNORE and e not in code)
 check("every env var passed by the workflow is read by the code", not unknown, unknown)
 

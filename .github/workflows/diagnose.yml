@@ -1,0 +1,93 @@
+name: Diagnose scheduling
+
+# Why this exists: a GitHub `schedule:` cron fails SILENTLY. There is no error,
+# no notification, no run — it just never happens. There are only five reasons,
+# and this workflow prints which one applies to your repo.
+#
+# Run it: Actions → "Diagnose scheduling" → Run workflow → copy the whole log.
+#
+# It only reads. It never posts, never commits, never touches your channel.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read          # needed to list workflows and runs
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Facts about this repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "=============== 1. TRIGGER CONTEXT ==============="
+          echo "event_name : ${{ github.event_name }}"
+          echo "ref        : ${{ github.ref }}"
+          echo "sha        : ${{ github.sha }}"
+          echo "workflow   : ${{ github.workflow }}"
+          echo ""
+
+          echo "=============== 2. BRANCHES ==============="
+          DEFAULT="$(gh api "repos/$REPO" --jq .default_branch)"
+          echo "DEFAULT BRANCH : $DEFAULT"
+          echo "pushed branch  : ${GITHUB_REF_NAME}"
+          if [ "$DEFAULT" != "${GITHUB_REF_NAME}" ]; then
+            echo "::warning::You are looking at '${GITHUB_REF_NAME}' but the default branch is '$DEFAULT'. Schedules only run workflows on the DEFAULT branch."
+          fi
+          echo "branches on the remote:"
+          gh api "repos/$REPO/branches" --jq '.[].name' | sed 's/^/  - /'
+          echo ""
+
+          echo "=============== 3. IS THE WORKFLOW ON THE DEFAULT BRANCH? ==============="
+          gh api "repos/$REPO/contents/.github/workflows?ref=$DEFAULT" \
+            --jq '.[] | "  \(.name)  (\(.size) bytes)"' 2>/dev/null \
+            || echo "  ::error:: no .github/workflows directory on '$DEFAULT' — schedules CANNOT run"
+          echo ""
+
+          echo "=============== 4. WORKFLOW STATES ==============="
+          echo "state must be 'active'. 'disabled_manually' or 'disabled_inactivity' = no cron."
+          gh api "repos/$REPO/actions/workflows" \
+            --jq '.workflows[] | "  \(.state)\t\(.name)\t(\(.path))"'
+          echo ""
+
+          echo "=============== 5. ARE ACTIONS ENABLED AT ALL? ==============="
+          gh api "repos/$REPO/actions/permissions" || true
+          echo ""
+          echo "allowed actions / selected-actions policy:"
+          gh api "repos/$REPO/actions/permissions/selected-actions" 2>/dev/null || echo "  (not restricted — fine)"
+          echo ""
+
+          echo "=============== 6. RECENT RUNS — DID A SCHEDULE EVER FIRE? ==============="
+          gh run list --limit 20 --json event,name,createdAt,status,conclusion,headBranch \
+            --jq '.[] | "  \(.createdAt)  \(.event)\t\(.name)\t\(.status)/\(.conclusion)\tbranch=\(.headBranch)"'
+          echo ""
+          echo "count of runs by event type:"
+          gh run list --limit 100 --json event --jq '[.[].event] | group_by(.) | map({(.[0]): length}) | add' || true
+          echo ""
+
+          echo "=============== 7. THE CRON LINES IN THIS FILE ==============="
+          echo "default branch copy:"
+          git show "origin/$DEFAULT:.github/workflows/auto_radar.yml" 2>/dev/null \
+            | sed -n '/^on:/,/^[a-z]/p' | grep -E "cron|schedule|workflow_dispatch" | sed 's/^/  /' \
+            || echo "  auto_radar.yml not found on '$DEFAULT'"
+          echo ""
+
+          echo "=============== 8. VERDICT ==============="
+          echo "Read sections 2, 3, 4 and 6 together:"
+          echo "  - section 2 default != the branch holding the file  -> point the default branch at it"
+          echo "  - section 3 lists no auto_radar.yml on default      -> push it to the default branch"
+          echo "  - section 4 says disabled_manually                  -> Actions tab → the workflow → Enable"
+          echo "  - section 4 says disabled_inactivity                -> 60 days without a commit; push, then Enable"
+          echo "  - section 5 shows permissions disabled              -> Settings → Actions → General → Allow all"
+          echo "  - sections 2-5 all fine but section 6 has NO 'schedule' event"
+          echo "      -> either the free Actions minutes are exhausted (Settings → Billing),"
+          echo "         or GitHub's scheduler is delaying the run (it is best-effort, can slip"
+          echo "         by 10-30 min at busy times and is skipped under platform pressure)."

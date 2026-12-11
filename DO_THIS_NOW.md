@@ -1277,7 +1277,7 @@ Verified with mocked fetch: daily payload `{"ref":"main"}`, digest payload
 
 ---
 
-## §27. The A–Z stress test (1.10.3) — 23 real bugs found and fixed
+## §27. The A–Z stress test (1.10.5) — 23 real bugs found and fixed
 
 Before deploying anything, every Python module, the Worker, the shell scripts and the
 packaging were put under a written test harness. **Round 1 (§27) found 13 bugs; round 2
@@ -1370,3 +1370,97 @@ New harness: `tests/stress_extras.py` — 239 checks, offline.
 documented: pull-with-rebase, sync, preflight, tests, commit, push. The remote ended up with
 `VERSION=1.10.3`, both workflows tracked, 55 files, and **no** `.env`, `.venv`, `__pycache__`,
 `*.pyc`, `*.db` or `*.session`.
+
+---
+
+## §28. Making GitHub's own cron fire (no Worker needed)
+
+A GitHub `schedule:` fails **silently**. No error, no email, no run — so "no runs" looks
+identical to "code is broken". There are only five causes. `.github/workflows/diagnose.yml`
+prints which one is yours in a single click.
+
+### Step 1 — push, then run the diagnostic
+
+```bash
+cd ~/Downloads && unzip -o ai-telegram-growth-suite_<version>.zip
+./push_update.sh "$PWD/ai-telegram-growth-suite-<version>" ~/your-ai-radar "add schedule diagnostic"
+```
+
+Then: **Actions → "Diagnose scheduling" → Run workflow** and read section 8 of the log.
+
+### Step 2 — match the log to the cause
+
+| Log says | Cause | Fix |
+|---|---|---|
+| §2 `DEFAULT BRANCH` ≠ `pushed branch` | You push `main`, the repo's default is `master` (or the reverse). **Schedules only run workflows on the default branch.** | Settings → Branches → switch the default, **or** push the same commit there: `git push origin main:master` |
+| §3 lists no `auto_radar.yml` on the default branch | Same cause as above, seen from the file side | Push the file to the default branch |
+| §4 `disabled_manually` | The workflow was switched off (button, or an API call) | Actions → the workflow → **Enable workflow** |
+| §4 `disabled_inactivity` | 60 days without a commit on the default branch; GitHub disabled it | Push any commit, then **Enable workflow** |
+| §5 `{"enabled": false}` or restricted actions | Actions are off for the repo | Settings → Actions → General → **Allow all actions** |
+| §2–§5 all fine, §6 shows **no `schedule` event ever** | Private-repo minutes exhausted, or GitHub's scheduler dropped the run | Settings → Billing and plans; then note below |
+
+### The catch nobody documents
+
+The cron is read from the workflow file **on the default branch**, even when you work on
+another branch. A perfectly valid `on: schedule` on `main` does nothing while `master` is the
+default. That single mismatch explains "the workflow is right there and it never runs".
+
+### After it fires
+
+Open the run and check the **Trigger heartbeat** step — it now prints:
+
+```
+triggered by : schedule
+cron         : 17 4,10,16 * * *
+branch       : main   (default branch: main)
+::notice::GitHub's own cron fired: 17 4,10,16 * * *
+```
+
+That line is the proof. If it says `triggered by : workflow_dispatch`, something clicked
+Run workflow instead of the cron.
+
+### GitHub's scheduler is best-effort — plan for it
+
+GitHub states scheduled runs can be delayed under load and **may be skipped** when the
+platform is busy. It is not a cron daemon; it's a hint. That is exactly why the Cloudflare
+Worker dispatcher exists (§26): it calls the same workflow through the API, which is a real
+request and cannot be silently dropped. Keep both: repo cron first, Worker as the backstop.
+Both paths share the same dedupe file, so a run that happens twice still posts once.
+
+---
+
+## §29. Why preflight refused the push (and what it caught)
+
+`preflight.sh` blocked a push with:
+
+```
+❌ bot-token-shaped strings found in:
+     tests/stress_worker.mjs
+```
+
+That was the guard working correctly on **my** file, not yours. The worker stress harness
+had a fixture `BOT_TOKEN: '9013261458:AAF-mock-token…only'` — a fake token, but 48
+characters of `[A-Za-z0-9_-]` after the colon, which is exactly the shape of a real one.
+(Quoting it in full here would trip the same scanner, which is how this was noticed.) It is now shortened to 24 characters: long enough to satisfy the Worker's
+own `configIssues()` validator, too short to look like a credential.
+
+Two permanent guards so this cannot happen again:
+
+1. `tests/test_build_consistency.py` now runs **preflight's exact regex** over every file in
+   the tree (all extensions — the old scan only looked at `*.py` and the Worker, which is how
+   a `.mjs` slipped through) and asserts `preflight.sh` exits 0. Verified by planting a
+   token-shaped string and watching the suite go red, then green again.
+2. The check runs before every push, because `push_update.sh` calls `preflight.sh`.
+
+### About the real `.env` in the suite folder
+
+It contains a real-shaped token. Checked, not assumed:
+
+- it is **not** in the `.zip` (only `.env.example` is)
+- it is **not** in the `.deb`
+- it is covered by `.gitignore` line 4, and preflight confirms it is never staged
+- and it is **dead**: `getMe` returns `401 Unauthorized`, so it has already been revoked
+
+Nothing to rotate. If you want it gone from your local folder anyway:
+`rm .env` — nothing in the suite breaks without it, and `./set_secrets.sh '<fresh token>' '<channel id>'`
+recreates it when you deploy.

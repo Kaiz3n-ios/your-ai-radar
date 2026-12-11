@@ -30,6 +30,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # Proves which trigger actually fired. Without this, a scheduled run and a
+      # manual run look identical in the log, which is how "no runs" stays a mystery.
+      - name: Trigger heartbeat
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          REFNAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          echo "triggered by : $EVENT"
+          echo "cron         : ${SCHEDULE:-(not a scheduled run)}"
+          echo "branch       : $REFNAME   (default branch: $DEFAULT_BRANCH)"
+          if [ "$EVENT" = "schedule" ]; then
+            echo "::notice::GitHub's own cron fired: $SCHEDULE"
+          else
+            echo "::notice::Not GitHub cron — event=$EVENT. Schedules only run on the default branch ($DEFAULT_BRANCH)."
+          fi
+          case "$SCHEDULE" in
+            "17 4,10,16 * * *") echo "mode: daily post" ;;
+            "23 17 * * 0")      echo "mode: weekly digest" ;;
+            *)                  echo "mode: manual dispatch (${{ github.event.inputs.mode }})" ;;
+          esac
+
       - name: Checkout repository
         uses: actions/checkout@v4
 

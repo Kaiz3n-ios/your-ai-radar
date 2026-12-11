@@ -121,6 +121,42 @@ try:
     check("workflow branches on the digest mode", "digest" in runs)
     check("no hard-coded token in the workflow",
           not re.search(r"[0-9]{8,}:AA[A-Za-z0-9_-]{20,}", json.dumps(wf)))
+
+    # every workflow must parse, and none may demand a PAT
+    wf_dir = ROOT / ".github" / "workflows"
+    wf_files = sorted(wf_dir.glob("*.yml"))
+    check("at least three workflows present", len(wf_files) >= 3, [f.name for f in wf_files])
+    parsed = {}
+    for f in wf_files:
+        try:
+            parsed[f.name] = yaml.safe_load(f.read_text(encoding="utf-8"))
+            check(f"{f.name} parses", True)
+        except Exception as exc:  # noqa: BLE001
+            check(f"{f.name} parses", False, f"{type(exc).__name__}: {exc}")
+    joined = "\n".join(f.read_text(encoding="utf-8") for f in wf_files)
+    check("no workflow needs a PAT (built-in token only)",
+          "secrets.PAT" not in joined and "secrets.GITHUB_DISPATCH_TOKEN" not in joined)
+    used_actions = [str(step.get("uses"))
+                    for wf_d in parsed.values()
+                    for job in wf_d.get("jobs", {}).values()
+                    for step in job.get("steps", []) if step.get("uses")]
+    check("every action is pinned to a major version",
+          all(re.fullmatch(r"[\w.-]+/[\w.-]+@v\d+", a) for a in used_actions), used_actions)
+
+    diag = (wf_dir / "diagnose.yml").read_text(encoding="utf-8")
+    for needle, label in [
+        (".default_branch", "prints the default branch"),
+        ("actions/workflows", "lists workflow states"),
+        ("actions/permissions", "checks Actions are enabled"),
+        ("run list", "counts runs by event type"),
+        ("contents/.github/workflows?ref=", "verifies the file is on the default branch"),
+        ("actions: read", "declares the permission it needs"),
+    ]:
+        check(f"diagnose.yml {label}", needle in diag)
+
+    wf_src = (wf_dir / "auto_radar.yml").read_text(encoding="utf-8")
+    check("auto_radar logs which trigger fired", "Trigger heartbeat" in wf_src)
+    check("auto_radar reads github.event.schedule", "github.event.schedule" in wf_src)
 except ImportError:
     check("PyYAML available", False, "pip install pyyaml")
 
@@ -150,6 +186,31 @@ for f in scan_roots:
         if re.search(pat, text):
             hits.append(f"{f.name}: {label}")
 check(f"scanned {len(scan_roots)} files for 5 secret shapes", not hits, "; ".join(hits[:4]))
+
+# The exact scanner preflight.sh uses. It must be clean across EVERY shipped file,
+# including tests/*.mjs — a fake token in a test harness blocks a real push.
+PREFLIGHT_PAT = re.compile(r"[0-9]{8,10}:[A-Za-z0-9_-]{30,}")
+SKIP_DIRS = {".git", "__pycache__", "data", ".venv", "node_modules"}
+SKIP_FILES = {".env"}
+tokenish = []
+for f in ROOT.rglob("*"):
+    if not f.is_file() or f.name in SKIP_FILES or f.name.startswith(".env."):
+        continue
+    if SKIP_DIRS & set(f.parts):
+        continue
+    try:
+        if len(f.read_bytes()) > 2_000_000:
+            continue
+        text = f.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        continue
+    if PREFLIGHT_PAT.search(text):
+        tokenish.append(str(f.relative_to(ROOT)))
+check("no token-shaped strings anywhere (preflight's own scanner)", not tokenish, tokenish[:3])
+
+r = sh(["bash", str(ROOT / "preflight.sh")], cwd=ROOT, timeout=300)
+check("preflight.sh passes on the shipped tree (exit 0)", r.returncode == 0,
+      (r.stdout + r.stderr).strip().splitlines()[-1] if (r.stdout or r.stderr) else "")
 check(".env is gitignored",
       ".env" in (ROOT / ".gitignore").read_text(encoding="utf-8"))
 gi = (ROOT / ".gitignore").read_text(encoding="utf-8")

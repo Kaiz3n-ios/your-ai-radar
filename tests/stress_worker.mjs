@@ -73,7 +73,10 @@ function makeFetch({ tgOk = true, tgStatus = 200, tgBody = null, ghStatus = 204,
 }
 
 const BASE_ENV = () => ({
-  BOT_TOKEN: '9013261458:AAF-mock-token-for-stress-testing-only',
+  // Deliberately NOT token-shaped enough to trip preflight.sh's scanner
+  // (needs >=30 chars after the colon to look real): 24 is fine, and it
+  // still satisfies the Worker's own configIssues() check.
+  BOT_TOKEN: '9013261458:AAF-mock-token-for-tests',
   TARGET_CHANNEL_ID: '-1005976225416',
   TARGET_CHANNEL_USERNAME: '@yourairadar',
   REQUIRED_INVITES: '3',

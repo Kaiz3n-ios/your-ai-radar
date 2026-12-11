@@ -1,150 +1,122 @@
-# 🚀 AI Radar & Viral Telegram Growth Suite — Runs 24/7 for $0
+# AI Radar
 
-An all-in-one, ban-safe growth & monetization engine built for an **AI tips, free tools & trending GitHub repos** Telegram community.
+A free, self-hosted Telegram radar for fast-rising open-source AI projects. AI Radar watches GitHub Trending, GitHub's public Search API, and Hacker News (`Show HN`), filters for AI/LLM/dev-tool relevance, deduplicates across runs, and publishes one post at a time. It runs on GitHub Actions or a Cloudflare Worker cron, so an always-on machine isn't required.
 
-Force-adding members burns money on SIMs/proxies and gets channels shadowbanned. This suite instead combines **3 organic engines** — and since your own PC isn't online 24/7, Engines 1 & 2 are designed to run **on GitHub's and Cloudflare's free servers** while your antiX laptop is switched off.
+Optional components add a referral-gated AI Vault and a read-only keyword listener.
 
-> **Live already?** Go to [`LAUNCH_KIT.md`](LAUNCH_KIT.md) — bio, pinned post, referral test, first 7 days, monetization triggers.
+## What's included
 
-> **New here?** Read [`DEPLOY_FREE_24_7.md`](DEPLOY_FREE_24_7.md) — the step-by-step cloud setup (GitHub Actions + Cloudflare Workers, no credit card).
+**Engine 1 — repo radar.** `modules/content_engine.py` + `cloud_runner.py` fetch candidates from three sources, apply a quality gate (stars, description length, freshness, README presence), and format a Telegram HTML post with share and unlock buttons. Dedupe state is kept in `data/seen_cloud.json` in the cloud and SQLite locally. The local `main.py` orchestrator also supports an approval mode that sends drafts to your DM before posting; the cloud runner posts automatically.
 
----
+**Engine 2 — referral & Vault bot.** `modules/referral_bot.py` (local polling) or `cloudflare-worker/worker.js` (webhook) mints per-user invite links, tracks verified joins, and unlocks the Vault after a configurable number of invites. The Worker version needs no always-on machine.
 
-## 🧩 What's Inside
+**Engine 3 — keyword listener (optional).** `keyword_listener.py` uses a single read-only Telethon account to watch public AI/Python/OSS groups for high-intent questions and alerts you to reply manually. It cannot post.
 
-### 1. Engine 1 — AI Repo & Dev-Tool Radar
-`modules/content_engine.py` + `cloud_runner.py`
-- Scrapes **GitHub Trending**, **GitHub's public Search API** and **Hacker News (`Show HN`)** for fast-rising free AI repos, local LLMs, MCP servers and dev tools — **no paid API keys**.
-- Deduplicates so you never post the same repo twice (SQLite locally, `data/seen_cloud.json` in the cloud).
-- **1-Click Approval Mode:** drafts land in your DM with `[✅ Approve & Post]` / `[🗑 Skip]` buttons — or auto-post on schedule (`APPROVAL_MODE=false`).
-- Every post carries your **Vault button** + **affiliate monetization button**.
-- ☁️ **`cloud_runner.py` + `.github/workflows/auto_radar.yml`** run it on GitHub's servers every 4 hours — free, 24/7, your PC off.
+**The Vault.** `ULTIMATE_AI_VAULT.md` and `vault/index.html` contain 132 free resources; regenerate both with `python3 build_vault.py`.
 
-### 2. Engine 2 — Viral Referral & Vault Gatekeeper Bot
-`modules/referral_bot.py` (local, polling) · `cloudflare-worker/worker.js` (☁️ 24/7, webhook)
-- Every channel post links to *"🎁 Unlock the Free AI Vault"*.
-- On `/start` the bot mints a **unique invite link** (`createChatInviteLink`) for that user.
-- Tracks real `chat_member` joins, blocks duplicate leave/rejoin gaming, updates `/stats` + `/leaderboard`, and **auto-DMs the Vault the instant the Nth friend joins**.
-- ☁️ The Cloudflare Worker version needs **no always-on PC**: 100,000 requests/day free, no credit card.
+## Requirements
 
-### 3. Engine 3 — Safe MTProto Niche Keyword Listener (optional)
-`keyword_listener.py`
-- A **single read-only account** (`Telethon`) watches public AI/Python/OSS groups for high-intent questions (*"free repo for…"*, *"open source alternative to…"*, *"local llm"*).
-- Alerts arrive in your **Saved Messages** with a jump link, so you reply helpfully and people click the channel link in your bio. Read-only — it can't post anywhere.
+- Python 3.11 or newer
+- `httpx` and `beautifulsoup4` for scraping
+- `python-dotenv` for optional local `.env` loading
+- `telethon` only if you use Engine 3
+- Node.js/npm only to deploy the Cloudflare Worker
+- A Telegram bot token and a channel where the bot is an administrator
 
-### 🎁 The Vault (your lead magnet)
-`ULTIMATE_AI_VAULT.md` + `vault/index.html`
-- **132 genuinely free resources**: local LLM runtimes, free LLM API tiers, agent frameworks, free coding copilots, RAG/vector DBs, image/video/audio models, prompt libraries, self-hosted SaaS replacements and free 24/7 hosting.
-- `vault/index.html` is a standalone dark-mode page (inline CSS/JS, instant search, zero external assets) — host it free on GitHub Pages or Cloudflare Pages and set it as `VAULT_REWARD_URL`.
-- Regenerate both files from one source with `python3 build_vault.py`.
+## Quick start
 
----
+### Cloud (recommended)
 
-## 🐧 Install on antiX / Debian (native `.deb`)
+1. Clone or fork this repository and enable GitHub Actions.
+2. Add repository secrets: `BOT_TOKEN`, `BOT_USERNAME`, and either `TARGET_CHANNEL_ID` or `TARGET_CHANNEL_USERNAME`. Optionally add `AFFILIATE_URL` and `AFFILIATE_BUTTON_TEXT`.
+3. Run the **24/7 Auto AI Repo Radar** workflow once with `mode: auto`. The optional `source` input (`auto`, `trending`, `search`, `hn`) forces a specific source for a test run; `auto` keeps the normal rotation.
+4. Deploy the Worker (`cd cloudflare-worker && npx wrangler deploy`) and register the Telegram webhook.
+5. Add the bot to the channel as an administrator with *Post messages* and *Invite users via link*.
+
+The step-by-step cloud guide is [`DEPLOY_FREE_24_7.md`](DEPLOY_FREE_24_7.md); channel-ID resolution is covered in [`CHANNEL_ID_AND_GITHUB.md`](CHANNEL_ID_AND_GITHUB.md).
+
+### Local (any OS)
 
 ```bash
-sudo apt update
-sudo apt install ./ai-telegram-growth-suite_1.0.0_all.deb
+git clone https://github.com/Kaiz3n-ios/your-ai-radar.git
+cd your-ai-radar
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+python preview_live_feed.py   # verify scraping works, no keys needed
+python main.py               # Engines 1 + 2
 ```
 
-The package installs to `/opt/ai-telegram-growth-suite`, creates an isolated `.venv` (no PEP-668 breakage), pulls `python3-venv` + `tmux`, and adds an `airadar` command:
+## Configuration
 
-```bash
-airadar preview    # test the scraper now (no keys needed)
-airadar channel    # resolve + print your channel's numeric ID
-airadar verify     # prove token + channel + admin rights actually work
-airadar config     # edit .env in nano
-airadar start      # run Engines 1+2 in the background via tmux
-airadar logs       # attach to live logs (Ctrl+B then D to detach)
-airadar listener   # optional Engine 3 login + listener
-airadar stop       # stop the background bot
-```
+| Variable | Purpose |
+| :--- | :--- |
+| `BOT_TOKEN` | Telegram bot token from @BotFather |
+| `BOT_USERNAME` | Bot username without `@`, used for vault buttons |
+| `TARGET_CHANNEL_ID` | Numeric channel ID (e.g. `-100…`) |
+| `TARGET_CHANNEL_USERNAME` | Public channel username; either this or the numeric ID is required |
+| `GITHUB_TOKEN` | Optional; raises the GitHub Search API rate limit |
+| `LLM_PROVIDER`, `GROQ_API_KEY`, `GEMINI_API_KEY` | Optional LLM summaries; unset means plain descriptions |
+| `AFFILIATE_URL`, `AFFILIATE_BUTTON_TEXT` | Optional affiliate button appended to posts |
+| `MIN_STARS`, `MAX_REPO_AGE_DAYS` | Quality-gate tuning |
+| `MIN_MINUTES_BETWEEN_POSTS` | Minimum gap between posts (default 90) |
+| `STYLE_CHANNELS` | Comma-separated channels whose post style informs formatting |
+| `APPROVAL_MODE`, `ADMIN_USER_ID` | Local approval workflow; cloud runs post automatically |
+| `VAULT_REWARD_URL` | Optional; defaults to the Worker's `/vault` page |
 
-antiX uses **SysVinit/runit, not systemd** — that's why the runner uses `tmux` instead of a systemd unit.
+See `.env.example` for the full set.
 
-### Prefer running from a folder instead?
+## How it works
 
-```bash
-unzip ai-telegram-growth-suite.zip && cd ai-telegram-growth-suite
-./setup_antix.sh     # apt deps + .venv + .env
-./start_bot.sh       # background
-./stop_bot.sh        # stop
-```
+Candidate sources rotate deterministically (`trending` → `search` → `trending` → `hn`), with the primary source tried first and the others used as fallback when it yields nothing. Each candidate passes a quality gate; duplicates are skipped using `data/seen_cloud.json`; one post is sent per run by default. A Sunday digest summarizes the week's post history. The Cloudflare Worker handles Telegram webhooks and referral events independently of the posting schedule.
 
----
+## Deployment
 
-## ⚡ Quick Start (Cloud, 30 minutes, $0)
+### GitHub Actions
 
-1. **Publish the Vault:** push `vault/index.html` to a public repo, enable GitHub Pages → `https://<you>.github.io/ai-vault/`.
-2. **Engine 1 (24/7):** push this folder to a GitHub repo, add the secrets
-   `BOT_TOKEN`, `BOT_USERNAME`, `TARGET_CHANNEL_ID`, `TARGET_CHANNEL_USERNAME`,
-   `AFFILIATE_URL`, `AFFILIATE_BUTTON_TEXT` under *Settings → Secrets → Actions*, then run the
-   **24/7 Auto AI Repo Radar** workflow once to test.
-3. **Engine 2 (24/7):** `cd cloudflare-worker && wrangler deploy`, then open
-   `/setup-webhook?key=YOUR_WEBHOOK_SECRET` in a browser.
-4. **Telegram setup:** make the bot a channel **admin** with *Post messages* and *Invite users via link*.
-   You do **not** need the numeric channel ID — `TARGET_CHANNEL_ID=@YourChannel` is resolved
-   automatically. Need the number anyway? `python3 get_channel_id.py @YourChannel --write`
-   (see [`CHANNEL_ID_AND_GITHUB.md`](CHANNEL_ID_AND_GITHUB.md)).
+`.github/workflows/auto_radar.yml` runs the scraper on a schedule (three times daily, plus a Sunday digest). Manual runs are available from the Actions tab; `mode` selects a normal post or digest, and `source` optionally overrides the rotation for a single run.
 
-Full click-by-click instructions, limits and troubleshooting: **[`DEPLOY_FREE_24_7.md`](DEPLOY_FREE_24_7.md)**.
+### Cloudflare Worker
 
-### Local-only Quick Start
+`cloudflare-worker/worker.js` implements the referral bot, webhook handling, and the `/vault` page. Deploy with `npx wrangler deploy` from the `cloudflare-worker` directory, then register the webhook using the `WEBHOOK_SECRET` you set.
 
-```bash
-cd ai-telegram-growth-suite
-pip install -r requirements.txt      # or python3 -m venv .venv
-cp .env.example .env                 # fill in your values
-python preview_live_feed.py          # verify scraping works, no keys needed
-python main.py                       # Engines 1 + 2 (send /scan to your bot for drafts)
-python keyword_listener.py           # optional Engine 3
-```
+### Optional `.deb` package (Debian-family)
 
----
+The `.deb` is optional and not needed for cloud deployment. Build one with `./build_deb.sh`; it installs to `/opt/ai-telegram-growth-suite`, provides `/usr/bin/airadar` (`start`, `stop`, `restart`, `status`, `logs`, `doctor`, `listener`, `version`), and registers an init service for SysVinit/runit systems. antiX is one supported example; the package does not use systemd, so on systemd distributions run from source or adapt the service scripts.
 
-## 💰 Monetization Playbook
+## Security
 
-| Milestone | Best stream | How this suite automates it |
-| :--- | :--- | :--- |
-| **Day 1 (0–1k subs)** | **GPU / cloud / AI SaaS affiliates** (RunPod, Vast.ai, Hostinger, ElevenLabs…) | Set `AFFILIATE_BUTTON_TEXT` + `AFFILIATE_URL`; every post carries a *"⚡ Deploy this repo in 1 click"* button. |
-| **500+ subs** | **Free Vault → $9–$19 Pro pack** | Vault unlocks after N referrals (free tier). Add a Gumroad/Lemon Squeezy link at the top of `vault/index.html` for the paid tier. |
-| **1k+ subs** | **Telegram Ad Revenue Sharing** | Enable in Channel Settings → Telegram pays a revenue share on ads shown. |
-| **2.5k+ subs** | **Sponsored posts ($40–$150 each)** | Put *"📩 Sponsored tool launch: @YourHandle"* in the bio; list on Telega.io / Collaborator.pro. |
-| **Any size** | **Done-for-you builds** | Your `airadar` setup is a product — sell "Telegram growth bot installed" for $150–500. |
+Credentials are read from environment variables and never committed; `.env` is gitignored and only `.env.example` is tracked. In CI they live in GitHub Actions secrets and Cloudflare secrets. The cloud runner masks the Telegram bot token in error output, because HTTP client errors can embed the full request URL. Report vulnerabilities privately using the instructions in [`SECURITY.md`](SECURITY.md).
 
-The six-channel breakdown with realistic numbers is also inside the Vault page itself.
+## Troubleshooting
 
----
+- **`401` / `403` from Telegram** — the bot token is wrong, revoked, or the bot lacks channel-admin rights.
+- **Channel not found** — confirm the bot is in the channel and that `TARGET_CHANNEL_ID` or `TARGET_CHANNEL_USERNAME` matches; `python3 get_channel_id.py @YourChannel` resolves a public channel's numeric ID.
+- **No posts on schedule** — GitHub's own `schedule` trigger is best-effort; the Cloudflare Worker cron (or an external cron) is the reliable dispatch path. Check the Worker's `/cron-selftest` and `/cron-run` endpoints.
+- **HN slot posts a GitHub repo instead** — expected fallback behavior when the HN query returns no qualifying stories; the log line `[source] primary=hn produced no items — falling back to others` confirms it.
 
-## 🔒 Safety notes
-
-- No mass-adding, no scraping of private chats, no automated DMs to strangers — that's what gets accounts banned.
-- Engine 3 uses **one** account, read-only, human-paced. Run it for short sessions.
-- All credentials live in `.env` (local) or GitHub/Cloudflare secrets (cloud) — never commit them.
-- `data/` holds only public repo IDs and referral counters. No personal data beyond what Telegram sends the bot.
-
----
-
-## 📁 Layout
+## Project layout
 
 ```
-├── .github/workflows/auto_radar.yml   # ☁️ free 24/7 cron for Engine 1
+├── .github/workflows/auto_radar.yml   # scheduled + manual posting workflow
 ├── cloudflare-worker/
-│   ├── worker.js                      # ☁️ 24/7 referral + Vault bot (webhook)
-│   └── wrangler.toml                  # KV binding + vars
-├── vault/index.html                   # your Vault landing page (132 tools)
-├── ULTIMATE_AI_VAULT.md               # markdown version / Gist / Notion
+│   ├── worker.js                      # referral bot, webhook, /vault
+│   └── wrangler.toml                  # KV binding + vars (reference config)
+├── vault/index.html                   # Vault landing page (132 tools)
+├── ULTIMATE_AI_VAULT.md               # markdown version of the Vault
 ├── build_vault.py                     # regenerates both Vault files
-├── verify_setup.py                    # end-to-end check: token, channel, admin rights
-├── set_secrets.sh                     # store token+channel privately (chmod 600, git-ignored)
-├── preflight.sh                       # blocks pushing a bot token to GitHub
-├── get_channel_id.py                  # find your channel id from @username or a forward
-├── CHANNEL_ID_AND_GITHUB.md           # channel-ID + git push walkthrough
 ├── cloud_runner.py                    # Engine 1 entrypoint for GitHub Actions
 ├── main.py                            # local orchestrator (Engines 1 + 2)
 ├── keyword_listener.py                # Engine 3 (Telethon, read-only)
 ├── preview_live_feed.py               # zero-key scraper test
 ├── modules/                           # content_engine · referral_bot · database
-├── setup_antix.sh / start_bot.sh / stop_bot.sh
-└── DEPLOY_FREE_24_7.md                # the cloud deployment guide
+├── tests/                             # unit and consistency tests
+├── SECURITY.md                        # vulnerability reporting policy
+├── LICENSE                            # MIT
+└── DEPLOY_FREE_24_7.md                # cloud deployment guide
 ```
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

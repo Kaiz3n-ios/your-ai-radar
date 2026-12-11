@@ -108,8 +108,8 @@ I grepped every shipped file for `your-`, `example.com`, `PASTE_`, `@YourAIChann
 | # | File | Placeholder | Action for you |
 |---|---|---|---|
 | 1 | `.env.example` | `BOT_TOKEN=123456789:REPLACE_WITH...` | **Template only.** Never uploaded. Ignore. |
-| 2 | `.env.example` | `ADMIN_USER_ID=123456789` | Template only. Your real one is `7641647208`. |
-| 3 | `.env.example` | `TARGET_CHANNEL_ID=@YourAIChannel` | Template only. Yours: `-1005976225416`. |
+| 2 | `.env.example` | `ADMIN_USER_ID=123456789` | Template only. Set it to your numeric Telegram user ID. |
+| 3 | `.env.example` | `TARGET_CHANNEL_ID=@YourAIChannel` | Template only. Set it to your channel's numeric ID or username. |
 | 4 | `.env.example` | `BOT_USERNAME=YourAiRadarBot` | Template only. Yours: `yourairadarbot`. |
 | 5 | `.env.example` | `AFFILIATE_*` | **Now blank by default** (see §2). |
 | 6 | `wrangler.toml` | `id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"` | **Ignore** — that file is only for terminal (`wrangler`) deploys. You use the dashboard. |
@@ -155,7 +155,7 @@ already gave me, plus the KV binding name.
 |---|---|
 | `BOT_TOKEN` | your token (`9013261458:…`) |
 | `BOT_USERNAME` | `yourairadarbot` |
-| `TARGET_CHANNEL_ID` | `-1005976225416` |
+| `TARGET_CHANNEL_ID` | `<your-channel-id>` |
 | `TARGET_CHANNEL_USERNAME` | `@yourairadar` |
 
 Skip `AFFILIATE_*` entirely (see §2). Skip `VAULT_REWARD_URL` — the Worker provides `/vault`.
@@ -174,12 +174,12 @@ Then **Actions → 24/7 Auto AI Repo Radar → Run workflow**. ~60 s later a rea
 5. **Settings → Bindings → Add → KV Namespace** → variable name **`REFERRAL_KV`** →
    select `REFERRAL_KV` → save.
 6. **Settings → Variables and Secrets**, add as **Text**:
-   `TARGET_CHANNEL_ID` = `-1005976225416` ·
+   `TARGET_CHANNEL_ID` = `<your-channel-id>` ·
    `TARGET_CHANNEL_USERNAME` = `@yourairadar` ·
    `REQUIRED_INVITES` = `3` ·
    `VAULT_REWARD_TITLE` = `The Ultimate Free AI Vault (132 tools)`
    Add as **Secret**:
-   `BOT_TOKEN` = your token · `WEBHOOK_SECRET` = `airadar_7f3c9b21e4`
+   `BOT_TOKEN` = your token · `WEBHOOK_SECRET` = `<your-webhook-secret>`
 7. **Deploy** again.
 
 ### Step D — turn it on and prove it (2 min)
@@ -189,8 +189,8 @@ Open these three URLs in order (replace `YOUR-SUBDOMAIN`):
 1. `https://airadar-referral-bot.YOUR-SUBDOMAIN.workers.dev/health`
    → must show `"ok": true`. If not, `issues` lists exactly what's missing. **No guessing.**
 2. `https://…/vault` → your 132-tool page, with a **Join @yourairadar** button.
-3. `https://…/setup-webhook?key=airadar_7f3c9b21e4`
-   → `"ok": true`, `"numeric_id": "-1005976225416"`, `"description": "Webhook was set"`.
+3. `https://…/setup-webhook?key=<your-webhook-secret>`
+   → `"ok": true`, `"numeric_id": "<your-channel-id>"`, `"description": "Webhook was set"`.
 
 Then in Telegram, from a **second account**: `/start` → get your invite link → join the channel
 with it → your main account gets *"🙌 Someone just joined via your link! 1/3"*.
@@ -224,7 +224,7 @@ settings in the UI; may I write them into a `wrangler.toml` so CLI deploys match
   values so this can't silently bite you.
 * `VAULT_REWARD_URL` is deliberately absent from it — the Worker serves `/vault` itself.
 
-## §8. What is `https://…/setup-webhook?key=airadar_7f3c9b21e4`?
+## §8. What is `https://…/setup-webhook?key=<your-webhook-secret>`?
 
 It's a **one-time switch that tells Telegram where to deliver your bot's updates.**
 Nothing else. Break it down:
@@ -233,13 +233,13 @@ Nothing else. Break it down:
 |---|---|
 | `https://airadar-referral-bot.YOUR-SUBDOMAIN.workers.dev` | your Worker's address |
 | `/setup-webhook` | a route inside `worker.js` that calls Telegram's `setWebhook` API |
-| `?key=airadar_7f3c9b21e4` | proof it's you — must equal the `WEBHOOK_SECRET` variable you set |
+| `?key=<your-webhook-secret>` | proof it's you — must equal the `WEBHOOK_SECRET` variable you set |
 
 **Open it once** in a browser. Expected reply:
 
 ```json
 {"ok": true, "webhookUrl": "https://…/webhook",
- "channel": {"ok": true, "numeric_id": "-1005976225416"},
+ "channel": {"ok": true, "numeric_id": "<your-channel-id>"},
  "vault_url": "https://…/vault",
  "telegram_response": {"ok": true, "description": "Webhook was set"}}
 ```
@@ -363,7 +363,7 @@ Ends with `🎯 Repo side looks READY.` or lists exactly what's wrong.
 
 ## §12. `/start` is silent but the webhook says "Webhook was set"
 
-Your live Worker: **`https://airadar-referral-bot.dmbugua424.workers.dev`**
+Your live Worker: **`https://<your-worker-subdomain>.workers.dev`**
 
 The webhook being registered proves three things already: the Worker's `BOT_TOKEN` is valid
 (`setWebhook` was called *with* it), the secret matches, and Telegram knows where to deliver.
@@ -381,7 +381,7 @@ profile → *Unblock*.)
 **1. Worker health** — the decisive one:
 
 ```
-https://airadar-referral-bot.dmbugua424.workers.dev/health
+https://<your-worker-subdomain>.workers.dev/health
 ```
 
 | What you see | Meaning | Fix |
@@ -393,13 +393,13 @@ https://airadar-referral-bot.dmbugua424.workers.dev/health
 **2. Can the bot DM you at all?** Open (with your *current* token):
 
 ```
-https://api.telegram.org/bot<YOUR_CURRENT_TOKEN>/sendMessage?chat_id=7641647208&text=hello
+https://api.telegram.org/bot<YOUR_CURRENT_TOKEN>/sendMessage?chat_id=<your-user-id>&text=hello
 ```
 
 * Message arrives → token + sendMessage are fine, so the bug is Worker logic → step 3
 * `403 bot was blocked by the user` → unblock the bot
 * `401 Unauthorized` → the Worker holds an old token → update the Secret, Deploy, re-run
-  `/setup-webhook?key=airadar_7f3c9b21e4`
+  `/setup-webhook?key=<your-webhook-secret>`
 
 **3. What does Telegram think of the last delivery?**
 
@@ -427,7 +427,7 @@ check `getWebhookInfo`. Verified against a mocked Telegram API:
 | Scenario | Result |
 |---|---|
 | healthy `/start` | `200 ok`, invite link + 2 buttons sent ✅ |
-| sendMessage rejected (401) | `500 worker error: sendMessage failed for 7641647208: Unauthorized (401)` |
+| sendMessage rejected (401) | `500 worker error: sendMessage failed for <your-user-id>: Unauthorized (401)` |
 | KV binding missing | `500 Config error: KV binding REFERRAL_KV is missing (Settings -> Bindings)` |
 | wrong secret header | `403 Forbidden` |
 
@@ -448,7 +448,7 @@ one specific chain:
 `/selftest` proves it in one click. After pasting the new `worker.js` and hitting **Deploy**:
 
 ```
-https://airadar-referral-bot.dmbugua424.workers.dev/selftest?key=airadar_7f3c9b21e4&chat=7641647208
+https://<your-worker-subdomain>.workers.dev/selftest?key=<your-webhook-secret>&chat=<your-user-id>
 ```
 
 It runs the exact `/start` sequence — resolve channel → `createChatInviteLink` → KV write/read →
@@ -1233,7 +1233,7 @@ cd ~/your-ai-radar && "$SUITE/push_update.sh" "$SUITE"
 ### Prove it in three calls
 
 ```bash
-W=https://airadar-referral-bot.dmbugua424.workers.dev
+W=https://<your-worker-subdomain>.workers.dev
 
 curl -s $W/version                       # must show build 1.3.0
 curl -s $W/cron-selftest                 # ok:true, token:"set", fires:"enabled"

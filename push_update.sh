@@ -23,6 +23,7 @@ MSG="${3:-sync latest AI Radar suite}"
 ok()   { printf '  ✅ %s\n' "$1"; }
 bad()  { printf '  ❌ %s\n' "$1"; }
 info() { printf '  ℹ️  %s\n' "$1"; }
+warn() { printf '  ⚠️  %s\n' "$1"; }   # was referenced but never defined: every warn() died silently
 step() { printf '\n▶ %s\n' "$1"; }
 
 die() { bad "$1"; exit "${2:-1}"; }
@@ -37,9 +38,110 @@ REPO="$(cd "$REPO" 2>/dev/null && pwd)" || die "repo dir not found: ${2:-$PWD}" 
 cd "$REPO" || die "cannot cd to $REPO"
 git rev-parse --git-dir >/dev/null 2>&1 || die "$REPO is not a git repository"
 
-BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-[ "$BRANCH" = "HEAD" ] && die "detached HEAD — run: git checkout main" 3
+GITDIR="$(git rev-parse --git-dir 2>/dev/null || echo .git)"
+
+# ------------------------------- 0b. clear a stale rebase BEFORE looking at the branch
+# This is the single most common way to get stuck: an interrupted run leaves the repo
+# mid-rebase, and every retry then fails with "stash failed". If every conflicted file
+# is one the suite ships, aborting is lossless — the sync overwrites those files and the
+# local commits stay put — so do it automatically instead of asking the user to.
+if [ -d "$GITDIR/rebase-merge" ] || [ -d "$GITDIR/rebase-apply" ] || [ -f "$GITDIR/MERGE_HEAD" ]; then
+    OP="rebase"; [ -f "$GITDIR/MERGE_HEAD" ] && OP="merge"
+    UNMERGED="$(git diff --name-only --diff-filter=U 2>/dev/null || true)"
+    FOREIGN=""
+    for f in $UNMERGED; do
+        case "$f" in data/*) continue ;; esac
+        [ -e "$SRC/$f" ] || FOREIGN="$FOREIGN $f"
+    done
+
+    if [ -n "$FOREIGN" ]; then
+        bad "an unfinished $OP is in the way, and it contains files the suite does not ship:"
+        printf '     %s\n' $FOREIGN
+        echo ""
+        info "these are yours to decide — inspect with:  git diff -- <file>"
+        echo "       git checkout --ours -- <file>    # keep your version"
+        echo "       git checkout --theirs -- <file>  # keep GitHub's version"
+        echo "       git add <file> && git $OP --continue"
+        info "or abandon the $OP entirely:  git $OP --abort"
+        info "nothing was changed."
+        exit 5
+    fi
+
+    warn "a previous run left an unfinished $OP — undoing it so this run can proceed"
+    BEFORE="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    if git "$OP" --abort >/dev/null 2>&1; then
+        ok "aborted the stale $OP (nothing lost: you were still at $BEFORE)"
+        info "the files it was fighting over are suite files, which are replaced below anyway"
+        [ -n "$UNMERGED" ] && info "conflicted files were: $(printf '%s ' $UNMERGED)"
+    else
+        bad "could not abort the $OP automatically. Run it yourself:  git $OP --abort"
+        info "then re-run this script. Nothing was changed."
+        exit 5
+    fi
+    # an aborted rebase restores the stashed autostash itself; keep our counter honest
+    STASHED=0
+fi
+
+# ------------------------- 0c. unmerged index entries with NO operation behind them
+# `git rebase --quit`, or a process killed mid-conflict, leaves exactly this: files show
+# `UU`, `git rebase --abort` says "no rebase in progress", `git merge --abort` says
+# "no merge to abort", and every stash/commit dies with "error: could not write index".
+# There is nothing to abort — the index has to be healed instead.
+UNMERGED_NOW="$(git diff --name-only --diff-filter=U 2>/dev/null || true)"
+if [ -n "$UNMERGED_NOW" ] \
+   && [ ! -d "$GITDIR/rebase-merge" ] && [ ! -d "$GITDIR/rebase-apply" ] \
+   && [ ! -f "$GITDIR/MERGE_HEAD" ]; then
+    FOREIGN=""
+    for f in $UNMERGED_NOW; do
+        case "$f" in data/*) continue ;; esac
+        [ -e "$SRC/$f" ] || FOREIGN="$FOREIGN $f"
+    done
+    if [ -n "$FOREIGN" ]; then
+        bad "the index has unresolved conflicts (no rebase/merge to abort) in files the suite does not ship:"
+        printf '     %s\n' $FOREIGN
+        info "keep the last committed version of each with:"
+        echo "       git checkout HEAD -- <file>"
+        info "nothing was changed."
+        exit 5
+    fi
+    warn "leftover conflicts in the index, with no rebase/merge to abort — healing them"
+    for f in $UNMERGED_NOW; do
+        if git checkout HEAD -- "$f" 2>/dev/null; then
+            ok "cleared: $f"
+        else
+            # the file is not in HEAD (it only existed in the lost attempt): drop it
+            git rm -q --cached -- "$f" 2>/dev/null || true
+            rm -f "$f" 2>/dev/null || true
+            ok "dropped (was never committed): $f"
+        fi
+    done
+    info "these are suite files — the sync writes fresh copies in a moment"
+fi
+
 REMOTE="$(git remote get-url origin 2>/dev/null)" || die "no 'origin' remote configured"
+
+# ------------------------------------------------------------ 0d. which branch?
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+NEED_REATTACH=0
+if [ "$BRANCH" = "HEAD" ]; then
+    # A quit/aborted rebase leaves HEAD detached. Dying here is what turned one bad
+    # run into a loop, so reattach instead — but only after stashing, so no work is lost.
+    TARGET="$(git ls-remote --symref origin HEAD 2>/dev/null \
+              | sed -n 's#^ref: refs/heads/\([^\t]*\).*#\1#p' | head -1)"
+    [ -n "$TARGET" ] || TARGET="main"
+    if git show-ref --verify --quiet "refs/heads/$TARGET" \
+       || git show-ref --verify --quiet "refs/remotes/origin/$TARGET"; then
+        NEED_REATTACH=1
+        BRANCH="$TARGET"
+        warn "HEAD is detached (a quit or aborted rebase does that) — will reattach to '$TARGET' after stashing"
+    else
+        bad "HEAD is detached and there is no '$TARGET' branch to reattach to"
+        info "pick one of these and rerun:"
+        git branch -a 2>/dev/null | sed 's/^/       /'
+        info "   git checkout <branch>"
+        exit 3
+    fi
+fi
 HEAD_VER="$(cat "$SRC/VERSION" 2>/dev/null || echo '?')"
 
 echo "📦 suite  : $SRC (v$HEAD_VER)"
@@ -77,10 +179,68 @@ ok "reached origin"
 # ------------------------------------------------- 2. uncommitted local work
 if [ -n "$(git status --porcelain)" ]; then
     info "you have uncommitted changes — stashing them briefly"
-    git stash push -u -m "push_update autostash $(date +%s)" >/dev/null || die "stash failed" 5
+
+    # -------- git's own message for three different problems is the same:
+    # -------- "error: could not write index". Tell them apart here.
+    if [ -f "$GITDIR/index.lock" ]; then
+        if command -v pgrep >/dev/null 2>&1 && pgrep -x git >/dev/null 2>&1; then
+            bad "another git command is running right now ($GITDIR/index.lock exists)"
+            info "wait for it to finish, then re-run this script"
+            exit 5
+        fi
+        warn "stale lock: $GITDIR/index.lock (no git process is running)"
+        rm -f "$GITDIR/index.lock" && ok "removed the stale lock"
+    fi
+
+    UNMERGED="$(git diff --name-only --diff-filter=U 2>/dev/null || true)"
+    if [ -n "$UNMERGED" ]; then
+        bad "an unfinished merge/rebase is in the way — git refuses to stash over it:"
+        printf '       %s\n' $UNMERGED
+        echo ""
+        info "finish or abandon it first:"
+        echo "       git status                 # see what git wants"
+        echo "       git rebase --continue      # or:  git rebase --abort"
+        echo "       git merge --abort          # if a merge, not a rebase"
+        info "nothing was changed."
+        exit 5
+    fi
+
+    if ! git stash push -u -m "push_update autostash $(date +%s)" \
+            >/tmp/push_update_stash.out 2>/tmp/push_update_stash.err; then
+        bad "stash failed. git said:"
+        sed 's/^/       /' /tmp/push_update_stash.err
+        echo ""
+        if grep -qi "dubious ownership" /tmp/push_update_stash.err; then
+            info "git thinks another user owns this clone. Fix it with:"
+            echo "       git config --global --add safe.directory \"$REPO\""
+        elif grep -qi "permission denied" /tmp/push_update_stash.err; then
+            info "a file in the repo cannot be read by your user. Find it with:"
+            echo "       find \"$REPO\" -path '*/.git' -prune -o ! -perm -004 -print"
+        else
+            info "usual suspects:"
+            echo "       ls \"$GITDIR\"/*.lock   # a leftover lock to delete"
+            echo "       git -C \"$REPO\" status --short"
+        fi
+        info "nothing was changed — your work is intact."
+        exit 5
+    fi
     STASHED=1
 else
     STASHED=0
+fi
+
+# ------------------------------------------------ 2c. reattach a detached HEAD
+if [ "$NEED_REATTACH" = "1" ]; then
+    # keep the detached commits reachable before moving away from them
+    RESCUE="rescue/detached-$(date +%Y%m%d-%H%M%S)"
+    git branch "$RESCUE" HEAD >/dev/null 2>&1 && info "saved the detached commit as branch '$RESCUE'"
+    if git checkout "$BRANCH" >/dev/null 2>&1; then
+        ok "reattached to '$BRANCH'"
+    else
+        bad "could not check out '$BRANCH' — your detached commit is safe as '$RESCUE'"
+        info "run:  git checkout $BRANCH   (or: git checkout $RESCUE)"
+        exit 3
+    fi
 fi
 
 # ------------------------------------------------------- 3. integrate remote
@@ -97,14 +257,34 @@ else
         CONFLICTS="$(git diff --name-only --diff-filter=U)"
         NON_DATA="$(printf '%s\n' "$CONFLICTS" | grep -v '^data/' || true)"
         if [ -n "$NON_DATA" ]; then
-            bad "conflict in a real source file, not bot state:"
-            printf '     %s\n' $NON_DATA
-            echo ""
-            info "this needs your judgement — inspect with:  git diff"
-            info "or discard your local version of that file:  git checkout -- <file>"
-            info "abort with:  git rebase --abort"
-            [ "$STASHED" = "1" ] && info "your local changes are in 'git stash list'"
-            exit 6
+            # A conflict in a file the SUITE SHIPS is meaningless: step 4 copies the
+            # suite over the top, so GitHub's copy is about to be replaced either way.
+            # Treating those as "needs human judgement" is what stranded this repo in
+            # a half-finished rebase. Only files the suite does NOT ship (your own
+            # notes, .env, extra scripts) genuinely need a decision.
+            HUMAN=""; SHIPPED=""
+            for f in $NON_DATA; do
+                if [ -e "$SRC/$f" ]; then SHIPPED="$SHIPPED $f"; else HUMAN="$HUMAN $f"; fi
+            done
+            if [ -n "$HUMAN" ]; then
+                bad "conflict in a file the suite does not ship:"
+                printf '     %s\n' $HUMAN
+                echo ""
+                info "this one needs your judgement — inspect with:  git diff -- <file>"
+                info "keep your version:      git checkout --ours -- <file> && git add <file>"
+                info "keep GitHub's version:  git checkout --theirs -- <file> && git add <file>"
+                info "then:  git rebase --continue      (or give up:  git rebase --abort)"
+                [ "$STASHED" = "1" ] && info "your own changes are safe in: git stash list"
+                exit 6
+            fi
+            info "suite-managed file(s) conflicted — keeping GitHub's copy, the sync replaces them:"
+            printf '     %s\n' $SHIPPED
+            for f in $SHIPPED; do
+                git checkout "origin/$BRANCH" -- "$f" 2>/dev/null \
+                    || git checkout --theirs -- "$f" 2>/dev/null \
+                    || git checkout --ours -- "$f" 2>/dev/null || true
+                git add -- "$f" 2>/dev/null || true
+            done
         fi
         info "bot-state conflict in: $(printf '%s ' $CONFLICTS)— keeping GitHub's version"
         git checkout "origin/$BRANCH" -- data/ 2>/dev/null || git checkout "origin/$BRANCH" -- $CONFLICTS

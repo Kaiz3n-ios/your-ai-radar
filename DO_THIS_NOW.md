@@ -1277,7 +1277,7 @@ Verified with mocked fetch: daily payload `{"ref":"main"}`, digest payload
 
 ---
 
-## §27. The A–Z stress test (1.10.5) — 23 real bugs found and fixed
+## §27. The A–Z stress test (1.10.10) — 24 real bugs found and fixed
 
 Before deploying anything, every Python module, the Worker, the shell scripts and the
 packaging were put under a written test harness. **Round 1 (§27) found 13 bugs; round 2
@@ -1464,3 +1464,209 @@ It contains a real-shaped token. Checked, not assumed:
 Nothing to rotate. If you want it gone from your local folder anyway:
 `rm .env` — nothing in the suite breaks without it, and `./set_secrets.sh '<fresh token>' '<channel id>'`
 recreates it when you deploy.
+
+---
+
+## §30. The repo's own cron has never fired — evidence and the fix path
+
+`Diagnose scheduling` was run on 2026-12-11. Result:
+
+| Check | Evidence | Verdict |
+|---|---|---|
+| default branch vs pushed branch | `DEFAULT BRANCH : main` / `pushed branch : main` | fine |
+| workflow on the default branch | `auto_radar.yml (6193 bytes)` | fine |
+| workflow state | `active` for all three | fine |
+| cron lines on the default branch | `17 4,10,16 * * *` and `23 17 * * 0` | fine |
+| any `schedule` event ever | **11 runs, 11 `workflow_dispatch`, 0 `schedule`** | **the fault** |
+| Actions policy | `403 not accessible by integration` | unreadable with the built-in token — **not** a failure |
+
+At least four cron windows passed without a run (Dec 10 10:17 and 16:17 UTC, Dec 11 04:17
+and 10:17 UTC). Everything GitHub documents as required is satisfied, so the remaining
+question is whether GitHub's scheduler fires for this repository **at all**.
+
+### The probe: let the repo answer in 15 minutes
+
+`.github/workflows/cron_probe.yml` runs every 15 minutes, does nothing but print the time and
+the trigger, and **disables itself after the first scheduled fire** so it cannot burn minutes.
+
+- **A `schedule` run appears within ~15-30 min** → GitHub's scheduler works here, and the
+  radar cron will fire on the same mechanism. Nothing else to fix.
+- **Silent for 60+ min** → the block is repo or account level. Check, in this order:
+  1. Settings → Actions → General → **Actions permissions** (must not be "Disable actions")
+  2. Settings → Actions → General → **Workflow permissions**
+  3. Settings → Billing and plans → **Actions minutes** (a private repo consumes them; a
+     exhausted quota stops scheduled runs)
+  4. If the repo was ever a **fork**, or was **transferred/renamed**, schedules can stay dead —
+     the fix is a fresh commit after the change, sometimes a new workflow file name.
+
+### What each outcome means for the radar
+
+- probe fires → delete `cron_probe.yml`; the radar needs nothing further from the repo side.
+  Its runs will show `triggered by : schedule` in the heartbeat step (§28).
+- probe silent → keep the Cloudflare Worker dispatcher (§26) as the timer. It calls the same
+  workflow through the API, which cannot be silently dropped, and both paths share one dedupe
+  file so a double fire still posts once.
+
+`gh workflow disable` needs `actions: write`, which the probe requests for itself; if the
+self-disable fails it says so and you can switch it off in the Actions tab.
+
+---
+
+## §31. "stash failed" — what it actually means
+
+`push_update.sh` hides your work in a stash while it pulls, then restores it. If that fails,
+**nothing has been changed**: the script stops before touching the remote.
+
+The problem is git's error. Three completely different problems all print
+`error: could not write index`, so the old script could only say "stash failed".
+
+| Real cause | What git says | Fix |
+|---|---|---|
+| Stale `.git/index.lock` (a crashed/killed git) | `error: could not write index` | `rm -f .git/index.lock` |
+| Unfinished merge / rebase / cherry-pick | `error: could not write index` | `git rebase --continue` or `git rebase --abort` |
+| A file your user cannot read (breaks `stash -u`) | `error: open("x"): Permission denied` | `chmod +r x` |
+| git thinks another user owns the clone | `detected dubious ownership` | `git config --global --add safe.directory "<repo>"` |
+
+### Find out which one, in one command
+
+```bash
+./git_doctor.sh ~/your-ai-radar
+```
+
+Read-only — no stash, no fetch, no commit. It checks, in order: dubious ownership, how many
+files are dirty, every `*.lock` under `.git`, unfinished rebase/merge/cherry-pick, files your
+user cannot read, whether `.git` is writable, free disk space, and leftover stashes from
+earlier runs. Then it prints the exact command that fixes the one thing it found, and exits
+non-zero if anything is blocking.
+
+### `push_update.sh` now does this itself
+
+Before stashing it removes a stale lock (only when no git process is running — never while
+one is), refuses an unfinished rebase with the right commands instead of a generic failure,
+and shows git's real stderr when something else goes wrong. All four cases are covered by
+tests in `tests/test_build_consistency.py` §11, each asserting the repo is left untouched.
+
+---
+
+## §32. Recovering a repo stuck mid-rebase (UU files + an autostash)
+
+Symptom: `git status --short` shows lines like
+
+```
+UU DO_THIS_NOW.md
+UU VERSION
+UU cloudflare-worker/worker.core.js
+UU cloudflare-worker/worker.js
+stash@{0}: On main: push_update autostash 1797005644
+```
+
+and every retry of `push_update.sh` says **"stash failed"** — git refuses to stash while a
+merge or rebase is unfinished.
+
+### Recovery — 1.10.9 does this for you
+
+A stale rebase whose conflicts are all suite files is now cleared automatically at the start
+of `push_update.sh` (before branch detection, because a rebase leaves HEAD detached). It logs
+`aborted the stale rebase (nothing lost: you were still at <sha>)` and carries on.
+
+If you are on an older version, or the conflict includes a file the suite does not ship:
+
+```bash
+cd ~/your-ai-radar
+git rebase --abort || git merge --abort     # undo the half-finished pull
+git status --short                          # expect: empty
+git stash show --stat stash@{0}             # look before you leap
+```
+
+If that stash only holds suite files (VERSION, DO_THIS_NOW.md, worker*.js, tests/…) it has
+already been superseded by the zip you are about to install:
+
+```bash
+git stash drop stash@{0}
+```
+
+If it holds something of yours, `git stash pop` instead after the abort.
+
+### Why it got stuck
+
+`push_update.sh` treated **any** conflict outside `data/` as "needs human judgement". But a
+conflict in a file the suite itself ships is meaningless: the very next step copies the suite
+over the top, so GitHub's copy was always going to be replaced. The script dead-ended the repo
+instead of finishing.
+
+Now:
+
+- conflict in a file the **suite ships** → GitHub's copy is taken, the rebase continues, the
+  sync installs the new version (test: divergence on VERSION + `DO_THIS_NOW.md` → push succeeds
+  and the pushed VERSION is the suite's)
+- conflict in a file the **suite does not ship** (your own notes, `.env`) → still stops, exit 6,
+  names the file and prints both `--ours`/`--theirs` commands
+- a stale `.git/index.lock` is cleared automatically when no git process is running
+- an unfinished rebase is detected **before** any stash attempt and reported with the fix (§31)
+
+If you ever see this again, `./git_doctor.sh ~/your-ai-radar` names the blocker in one command.
+
+### §32.1 The stuck state, cleared automatically
+
+Reported twice in a row: `❌ an unfinished merge/rebase is in the way`. Telling someone to run
+`git rebase --abort` and then re-run is a step too many, so 1.10.9 does the abort itself:
+
+- runs **before** branch detection, because a rebase-in-progress leaves `HEAD` detached and the
+  old "detached HEAD" guard fired first
+- aborts only when **every** unmerged file is one the suite ships — those are replaced by the
+  sync seconds later, and the local commits survive, so nothing can be lost
+- prints the sha you were on, so it is auditable
+- still refuses (exit 5) when the conflict contains a file the suite does not ship, and prints
+  the `--ours` / `--theirs` commands for that file
+
+Covered by tests against real repos:
+
+| scenario | expected |
+|---|---|
+| stuck rebase, suite files only | auto-abort, push succeeds, no rebase left, HEAD back on `main` |
+| stuck rebase including `my_notes.txt` | exit 5, file named, rebase left untouched |
+| conflict in a non-suite file, no rebase | exit 6, stays unmerged for the human |
+
+### §32.2 "No rebase in progress" but files still show `UU`
+
+This is the state a **quit or killed** rebase leaves, and it is nastier than a normal one:
+
+```
+$ git rebase --abort
+fatal: No rebase in progress?
+$ git merge --abort
+fatal: There is no merge to abort (MERGE_HEAD missing).
+$ git status --short
+UU DO_THIS_NOW.md
+UU VERSION
+```
+
+There is nothing to abort — the *index* still holds unmerged entries, and every stash or
+commit dies with `error: could not write index`. `HEAD` is usually detached too.
+
+**One-line fix, any version:**
+
+```bash
+cd ~/your-ai-radar
+git checkout HEAD -- <the files git status lists>
+git status --short              # expect: empty
+git branch --show-current       # empty output = detached; then: git checkout main
+```
+
+1.10.10 does it for you: it detects unmerged entries with **no** rebase/merge behind them,
+restores those files from `HEAD` (they are suite files, replaced by the sync anyway), then
+reattaches a detached `HEAD` to the remote's default branch — after saving the detached commit
+as `rescue/detached-<timestamp>` so nothing is ever unreachable.
+
+If any of those conflicted files is one the suite does **not** ship, it stops and prints
+`git checkout HEAD -- <file>` for you to decide.
+
+### §32.3 The bug this uncovered: a helper that never existed
+
+`push_update.sh` called `warn "…"` in six places but never defined `warn()`. Under bash without
+`set -e` each call died with `warn: command not found` on stderr and execution carried on — so
+the recovery steps ran while every explanation of what was happening disappeared. That is why
+"it healed my repo but never said so" was possible.
+
+Now: `warn()` is defined, and `tests/stress_extras.py` asserts that **every** shell script
+defines every helper it calls (`ok`, `bad`, `warn`, `info`, `step`, `die`) — 13 scripts checked.

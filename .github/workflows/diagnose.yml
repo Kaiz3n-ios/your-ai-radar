@@ -59,10 +59,22 @@ jobs:
           echo ""
 
           echo "=============== 5. ARE ACTIONS ENABLED AT ALL? ==============="
-          gh api "repos/$REPO/actions/permissions" || true
-          echo ""
-          echo "allowed actions / selected-actions policy:"
-          gh api "repos/$REPO/actions/permissions/selected-actions" 2>/dev/null || echo "  (not restricted — fine)"
+          # The built-in GITHUB_TOKEN is not an admin token: repo-level Actions policy
+          # is unreadable here and a 403 is EXPECTED, not a failure. Say so, instead of
+          # dumping raw JSON that looks like an error.
+          OUT="$(gh api "repos/$REPO/actions/permissions" 2>&1)" && {
+            echo "$OUT"
+          } || {
+            if printf '%s' "$OUT" | grep -q "not accessible by integration"; then
+              echo "  INCONCLUSIVE: the built-in token cannot read repo-level Actions policy."
+              echo "  This is normal and NOT a failure. Check it yourself:"
+              echo "    Settings -> Actions -> General -> Actions permissions (must allow actions)"
+              echo "    Settings -> Actions -> General -> Workflow permissions"
+              echo "    Settings -> Billing and plans -> Actions minutes (private repos consume them)"
+            else
+              echo "  unexpected: $OUT"
+            fi
+          }
           echo ""
 
           echo "=============== 6. RECENT RUNS — DID A SCHEDULE EVER FIRE? ==============="

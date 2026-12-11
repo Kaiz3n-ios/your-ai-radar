@@ -154,6 +154,22 @@ try:
     ]:
         check(f"diagnose.yml {label}", needle in diag)
 
+    probe = (wf_dir / "cron_probe.yml").read_text(encoding="utf-8")
+    probe_doc = yaml.safe_load(probe)
+    probe_trig = probe_doc.get(True, probe_doc.get("on"))
+    check("cron_probe has a schedule trigger", "schedule" in probe_trig)
+    check("cron_probe runs often enough to answer within the hour",
+          "*/15 * * * *" in probe, "wanted a 15-min probe, not a daily one")
+    check("cron_probe can disable itself", "gh workflow disable cron_probe.yml" in probe)
+    check("cron_probe is granted actions: write",
+          (probe_doc.get("permissions") or {}).get("actions") == "write")
+    check("cron_probe is cheap (timeout <= 3 min)",
+          probe_doc["jobs"]["probe"]["timeout-minutes"] <= 3)
+
+    diag2 = (wf_dir / "diagnose.yml").read_text(encoding="utf-8")
+    check("diagnose explains that a 403 on Actions policy is expected",
+          "not accessible by integration" in diag2 and "INCONCLUSIVE" in diag2)
+
     wf_src = (wf_dir / "auto_radar.yml").read_text(encoding="utf-8")
     check("auto_radar logs which trigger fired", "Trigger heartbeat" in wf_src)
     check("auto_radar reads github.event.schedule", "github.event.schedule" in wf_src)
@@ -295,6 +311,256 @@ check("no script promises a different cron than the workflow",
 check("DO_THIS_NOW documents AIRADAR_CRON_ENABLED", "AIRADAR_CRON_ENABLED" in dt)
 readme = (ROOT / "README.md").read_text(encoding="utf-8")
 check("README is non-trivial", len(readme) > 2000, len(readme))
+
+# --------------------------------------------------------------------------
+section("11. push_update.sh fails safely and explains why")
+
+
+def _repo(td: Path) -> Path:
+    """A throwaway bare remote + clone on branch main."""
+    bare = td / "remote.git"
+    clone = td / "clone"
+    sh(["git", "init", "-q", "--bare", str(bare)])
+    sh(["git", "clone", "-q", str(bare), str(clone)])
+    for cmd in (["config", "user.email", "t@t.t"], ["config", "user.name", "T"],
+                ["checkout", "-q", "-b", "main"]):
+        sh(["git", "-C", str(clone)] + cmd)
+    (clone / "seed.txt").write_text("seed\n", encoding="utf-8")
+    sh(["git", "-C", str(clone), "add", "."])
+    sh(["git", "-C", str(clone), "commit", "-qm", "init"])
+    sh(["git", "-C", str(clone), "push", "-q", "origin", "main"])
+    return clone
+
+
+def _push(clone: Path, msg: str):
+    return sh(["bash", str(ROOT / "push_update.sh"), str(ROOT), str(clone), msg], timeout=300)
+
+
+# A: a stale index.lock is cleared instead of blocking the push
+with tempfile.TemporaryDirectory() as td:
+    clone = _repo(Path(td))
+    (clone / "seed.txt").write_text("dirty\n", encoding="utf-8")
+    (clone / ".git" / "index.lock").write_text("", encoding="utf-8")
+    r = _push(clone, "test stale lock")
+    check("stale index.lock is removed and the push completes",
+          r.returncode == 0 and "removed the stale lock" in r.stdout,
+          (r.stdout + r.stderr).strip().splitlines()[-1] if (r.stdout or r.stderr) else "")
+
+# D: the divergence that stranded the real repo — conflicts in files the SUITE ships
+#    must auto-resolve, because the sync replaces them anyway.
+with tempfile.TemporaryDirectory() as td:
+    tdp = Path(td)
+    clone = _repo(tdp)
+    # someone else (another clone / another machine) moved origin on, touching the same files
+    other = tdp / "other"
+    sh(["git", "clone", "-q", str(tdp / "remote.git"), str(other)])
+    for cmd in (["config", "user.email", "o@o.o"], ["config", "user.name", "O"],
+                ["checkout", "-q", "main"]):
+        sh(["git", "-C", str(other)] + cmd)
+    (other / "VERSION").write_text("9.9.9\n", encoding="utf-8")
+    (other / "DO_THIS_NOW.md").write_text("from elsewhere\n", encoding="utf-8")
+    sh(["git", "-C", str(other), "add", "."])
+    sh(["git", "-C", str(other), "commit", "-qm", "elsewhere"])
+    sh(["git", "-C", str(other), "push", "-q", "origin", "main"])
+    # and this clone has its own commit on those same files
+    (clone / "VERSION").write_text("1.1.1\n", encoding="utf-8")
+    (clone / "DO_THIS_NOW.md").write_text("local version\n", encoding="utf-8")
+    sh(["git", "-C", str(clone), "add", "."])
+    sh(["git", "-C", str(clone), "commit", "-qm", "local work"])
+    r = _push(clone, "test suite-file divergence")
+    out = r.stdout + r.stderr
+    check("divergence in suite files -> push succeeds", r.returncode == 0,
+          out.strip().splitlines()[-1][:90] if out.strip() else "")
+    check("divergence -> says it kept GitHub's copy",
+          "suite-managed file(s) conflicted" in out, out[-200:])
+    check("divergence -> no rebase left in progress",
+          "rebase in progress" not in sh(["git", "-C", str(clone), "status"]).stdout)
+    check("divergence -> pushed VERSION is the suite's, not the conflicted one",
+          sh(["git", "-C", str(clone), "show", "HEAD:VERSION"]).stdout.strip() == VERSION,
+          sh(["git", "-C", str(clone), "show", "HEAD:VERSION"]).stdout.strip())
+
+# E: a conflict in a file the suite does NOT ship still needs a human
+with tempfile.TemporaryDirectory() as td:
+    tdp = Path(td)
+    clone = _repo(tdp)
+    other = tdp / "other"
+    sh(["git", "clone", "-q", str(tdp / "remote.git"), str(other)])
+    for cmd in (["config", "user.email", "o@o.o"], ["config", "user.name", "O"],
+                ["checkout", "-q", "main"]):
+        sh(["git", "-C", str(other)] + cmd)
+    (other / "my_notes.txt").write_text("theirs\n", encoding="utf-8")
+    sh(["git", "-C", str(other), "add", "."])
+    sh(["git", "-C", str(other), "commit", "-qm", "theirs"])
+    sh(["git", "-C", str(other), "push", "-q", "origin", "main"])
+    (clone / "my_notes.txt").write_text("mine\n", encoding="utf-8")
+    sh(["git", "-C", str(clone), "add", "."])
+    sh(["git", "-C", str(clone), "commit", "-qm", "mine"])
+    r = _push(clone, "test foreign conflict")
+    out = r.stdout + r.stderr
+    check("conflict in a non-suite file -> exit 6", r.returncode == 6, r.returncode)
+    check("conflict in a non-suite file -> names it", "my_notes.txt" in out)
+    unmerged = sh(["git", "-C", str(clone), "diff", "--name-only", "--diff-filter=U"]).stdout
+    check("conflict in a non-suite file -> leaves it unmerged for the human",
+          "my_notes.txt" in unmerged, unmerged.strip())
+    sh(["git", "-C", str(clone), "rebase", "--abort"])
+
+# git_doctor.sh identifies each blocker and exits non-zero
+with tempfile.TemporaryDirectory() as td:
+    clone = _repo(Path(td))
+    r = sh(["bash", str(ROOT / "git_doctor.sh"), str(clone)], timeout=120)
+    check("git_doctor: clean repo -> exit 0", r.returncode == 0, r.returncode)
+    (clone / ".git" / "index.lock").write_text("", encoding="utf-8")
+    r = sh(["bash", str(ROOT / "git_doctor.sh"), str(clone)], timeout=120)
+    check("git_doctor: stale lock -> exit 1 and names it",
+          r.returncode == 1 and "index.lock" in r.stdout, r.returncode)
+    (clone / ".git" / "index.lock").unlink()
+    bad_f = clone / "noread.txt"
+    bad_f.write_text("x", encoding="utf-8")
+    bad_f.chmod(0o000)
+    try:
+        r = sh(["bash", str(ROOT / "git_doctor.sh"), str(clone)], timeout=120)
+        check("git_doctor: unreadable file -> exit 1 and names it",
+              r.returncode == 1 and "noread.txt" in r.stdout, r.returncode)
+    finally:
+        bad_f.chmod(0o644)
+    check("git_doctor never mutates the repo",
+          sh(["git", "-C", str(clone), "status", "--short"]).stdout.strip() == "?? noread.txt",
+          sh(["git", "-C", str(clone), "status", "--short"]).stdout)
+
+# F: a repo left mid-rebase from an interrupted run (the real-world stuck state).
+#    Conflicts in suite-shipped files only -> the script aborts the stale rebase and pushes.
+def _stuck_rebase(tdp: Path, conflicted: list[str]) -> Path:
+    clone = _repo(tdp)
+    other = tdp / "other"
+    sh(["git", "clone", "-q", str(tdp / "remote.git"), str(other)])
+    for cmd in (["config", "user.email", "o@o.o"], ["config", "user.name", "O"],
+                ["checkout", "-q", "main"]):
+        sh(["git", "-C", str(other)] + cmd)
+    for f in conflicted:
+        (other / f).write_text("theirs\n", encoding="utf-8")
+    sh(["git", "-C", str(other), "add", "."])
+    sh(["git", "-C", str(other), "commit", "-qm", "theirs"])
+    sh(["git", "-C", str(other), "push", "-q", "origin", "main"])
+
+    for f in conflicted:
+        (clone / f).write_text("mine\n", encoding="utf-8")
+    sh(["git", "-C", str(clone), "add", "."])
+    sh(["git", "-C", str(clone), "commit", "-qm", "mine"])
+    sh(["git", "-C", str(clone), "pull", "--rebase", "origin", "main"])   # fails, leaves rebase
+    return clone
+
+
+with tempfile.TemporaryDirectory() as td:
+    clone = _stuck_rebase(Path(td), ["VERSION", "DO_THIS_NOW.md"])
+    check("precondition: repo really is stuck mid-rebase",
+          (clone / ".git" / "rebase-merge").exists() or (clone / ".git" / "rebase-apply").exists())
+    r = _push(clone, "test stale rebase")
+    out = r.stdout + r.stderr
+    check("stale rebase -> aborted automatically", "aborted the stale rebase" in out, out[-160:])
+    check("stale rebase -> push then succeeds", r.returncode == 0,
+          out.strip().splitlines()[-1][:80] if out.strip() else "")
+    check("stale rebase -> no rebase left behind",
+          not (clone / ".git" / "rebase-merge").exists()
+          and not (clone / ".git" / "rebase-apply").exists())
+    check("stale rebase -> HEAD is back on a real branch",
+          sh(["git", "-C", str(clone), "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() == "main")
+
+# F2: the *ghost* state — unmerged index entries with NO rebase/merge behind them.
+# That is what `git rebase --quit` (or a killed run) leaves, and it is exactly what the
+# real repo hit: "no rebase in progress", "no merge to abort", yet UU files and a dead stash.
+def _ghost_conflict(tdp: Path, conflicted: list[str]) -> Path:
+    clone = _stuck_rebase(tdp, conflicted)
+    sh(["git", "-C", str(clone), "rebase", "--quit"])       # drop the operation, keep the mess
+    return clone
+
+
+with tempfile.TemporaryDirectory() as td:
+    clone = _ghost_conflict(Path(td), ["VERSION", "DO_THIS_NOW.md"])
+    unmerged = sh(["git", "-C", str(clone), "diff", "--name-only", "--diff-filter=U"]).stdout
+    check("precondition: index is unmerged", "VERSION" in unmerged, unmerged.strip())
+    check("precondition: no rebase to abort",
+          not sh(["git", "-C", str(clone), "rebase", "--abort"]).returncode == 0)
+    r = _push(clone, "test ghost conflict")
+    out = r.stdout + r.stderr
+    check("ghost conflicts -> healed", "leftover conflicts in the index" in out, out[-160:])
+    check("ghost conflicts -> push succeeds", r.returncode == 0,
+          out.strip().splitlines()[-1][:80] if out.strip() else "")
+    check("ghost conflicts -> index is clean afterwards",
+          sh(["git", "-C", str(clone), "diff", "--name-only", "--diff-filter=U"]).stdout.strip() == "")
+    check("ghost conflicts -> ended on a real branch",
+          sh(["git", "-C", str(clone), "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() != "HEAD")
+
+with tempfile.TemporaryDirectory() as td:
+    clone = _ghost_conflict(Path(td), ["my_notes.txt"])
+    r = _push(clone, "test ghost foreign")
+    out = r.stdout + r.stderr
+    check("ghost conflict in a non-suite file -> exit 5", r.returncode == 5, r.returncode)
+    check("ghost conflict in a non-suite file -> names it", "my_notes.txt" in out)
+    check("ghost conflict in a non-suite file -> untouched",
+          "my_notes.txt" in sh(["git", "-C", str(clone), "diff", "--name-only",
+                                "--diff-filter=U"]).stdout)
+
+# doctor must name the ghost state too
+with tempfile.TemporaryDirectory() as td:
+    clone = _ghost_conflict(Path(td), ["VERSION"])
+    r = sh(["bash", str(ROOT / "git_doctor.sh"), str(clone)], timeout=120)
+    check("git_doctor: names leftover index conflicts with no operation",
+          "NO rebase/merge to abort" in r.stdout, r.stdout[-160:])
+    check("git_doctor: offers checkout HEAD as the fix",
+          "git checkout HEAD --" in r.stdout)
+
+# G: the same stuck state, but the conflict includes a file the suite does NOT ship
+with tempfile.TemporaryDirectory() as td:
+    clone = _stuck_rebase(Path(td), ["my_notes.txt"])
+    r = _push(clone, "test stale rebase foreign")
+    out = r.stdout + r.stderr
+    check("stale rebase with foreign file -> exit 5", r.returncode == 5, r.returncode)
+    check("stale rebase with foreign file -> names it", "my_notes.txt" in out)
+    check("stale rebase with foreign file -> left untouched",
+          (clone / ".git" / "rebase-merge").exists() or (clone / ".git" / "rebase-apply").exists())
+
+# B: an unreadable file is named, and nothing is changed
+with tempfile.TemporaryDirectory() as td:
+    clone = _repo(Path(td))
+    bad = clone / "unreadable.txt"
+    bad.write_text("x\n", encoding="utf-8")
+    bad.chmod(0o000)
+    try:
+        r = _push(clone, "test unreadable")
+        out = r.stdout + r.stderr
+        check("unreadable file -> exit 5", r.returncode == 5, r.returncode)
+        check("unreadable file -> git's real error is shown",
+              "Permission denied" in out, out.strip().splitlines()[-1][:80] if out.strip() else "")
+        check("unreadable file -> says nothing was changed", "nothing was changed" in out)
+        check("unreadable file -> repo still at the original commit",
+              sh(["git", "-C", str(clone), "log", "--oneline", "-1"]).stdout.count("init") == 1)
+        check("unreadable file -> repo was not pushed",
+              sh(["git", "-C", str(clone), "status", "--short"]).stdout.strip() != "")
+    finally:
+        bad.chmod(0o644)
+
+# C: an unfinished merge is refused with the right instructions
+with tempfile.TemporaryDirectory() as td:
+    clone = _repo(Path(td))
+    (clone / "f.txt").write_text("base\n", encoding="utf-8")
+    sh(["git", "-C", str(clone), "add", "."])
+    sh(["git", "-C", str(clone), "commit", "-qm", "add f"])
+    sh(["git", "-C", str(clone), "checkout", "-q", "-b", "side"])
+    (clone / "f.txt").write_text("side\n", encoding="utf-8")
+    sh(["git", "-C", str(clone), "commit", "-qam", "side"])
+    sh(["git", "-C", str(clone), "checkout", "-q", "main"])
+    (clone / "f.txt").write_text("main\n", encoding="utf-8")
+    sh(["git", "-C", str(clone), "commit", "-qam", "main"])
+    sh(["git", "-C", str(clone), "merge", "side"])          # conflicts, expected
+    r = _push(clone, "test conflict")
+    out = r.stdout + r.stderr
+    check("unfinished merge -> exit 5", r.returncode == 5, r.returncode)
+    check("unfinished merge -> names the conflicted file", "f.txt" in out)
+    check("unfinished merge -> offers the fix commands for the operation it found",
+          "merge --abort" in out and "--continue" in out
+          and "checkout --ours" in out, out[-200:])
+    check("unfinished merge -> conflict left intact for the human",
+          "UU f.txt" in sh(["git", "-C", str(clone), "status", "--short"]).stdout)
 
 # --------------------------------------------------------------------------
 print("\n" + "=" * 60)

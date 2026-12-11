@@ -1,0 +1,53 @@
+name: Cron probe
+
+# A deliberate, disposable experiment: does GitHub's scheduler fire for THIS repo at all?
+#
+# The radar's cron has never fired here (11 runs, all workflow_dispatch), while every
+# documented requirement is satisfied. So test the scheduler itself with a workflow that
+# does nothing but say "I fired".
+#
+# It disables ITSELF after the first scheduled fire, so it cannot burn Actions minutes
+# and leaves nothing to clean up. Delete the file afterwards whenever you like.
+#
+# Run it: just push it. No button needed.
+#   - Fires within ~15-30 min  -> GitHub cron works here, the radar cron will fire too.
+#   - Silent for 60+ min       -> the block is repo/account level (Settings -> Actions
+#                                 -> General -> Workflow permissions / Fork settings,
+#                                 or Settings -> Billing -> Actions minutes).
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"     # every 15 minutes — probe only, do not keep forever
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write               # so the probe can switch itself off after it fires
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Did the scheduler fire?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "UTC now      : $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          echo "event_name   : $EVENT"
+          echo "cron that hit: ${SCHEDULE:-(none — this was a manual run)}"
+          echo "branch       : ${GITHUB_REF_NAME}"
+          echo ""
+          if [ "$EVENT" = "schedule" ]; then
+            echo "::notice::CRON PROBE FIRED via GitHub schedule ($SCHEDULE). GitHub cron works for this repo."
+            echo ""
+            echo "Disabling this probe so it stops using minutes…"
+            gh workflow disable cron_probe.yml --repo "$REPO" \
+              && echo "::notice::probe disabled itself — delete .github/workflows/cron_probe.yml whenever you like" \
+              || echo "::warning::could not self-disable (harmless). Switch it off in the Actions tab."
+          else
+            echo "::notice::Probe ran via ${EVENT}, not the scheduler. Waiting for a scheduled fire."
+          fi

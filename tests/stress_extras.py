@@ -365,6 +365,16 @@ for sh in SHELL:
     # every script must be runnable
     check(f"{sh.name}: has a shebang", text.startswith("#!"))
 
+# a script must not call a helper it never defines: the call fails silently and the
+# user loses the explanation entirely (this is how warn() vanished from push_update.sh)
+HELPERS = {"ok", "bad", "warn", "info", "step", "die", "say"}
+for sh_f in SHELL:
+    text = sh_f.read_text(encoding="utf-8")
+    defined = set(re.findall(r"^(\w+)\(\)\s*\{", text, re.M))
+    called = set(re.findall(r"^\s+(\w+)[ \"']", text, re.M))
+    missing = (called & HELPERS) - defined
+    check(f"{sh_f.name}: every helper it calls is defined", not missing, sorted(missing))
+
 check("set_secrets.sh never echoes the token back", "echo \"$BOT_TOKEN\"" not in
       (ROOT / "set_secrets.sh").read_text(encoding="utf-8"))
 

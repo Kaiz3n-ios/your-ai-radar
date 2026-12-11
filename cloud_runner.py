@@ -364,12 +364,18 @@ async def discover(forced_source: str | None = None) -> tuple[list[DiscoveredIte
     order = [primary] + [k for k in ("trending", "search", "hn") if k != primary]
 
     items: list[DiscoveredItem] = []
+    primary_found = 0
     for name in order:
         try:
-            items.extend(await FETCHERS[name]())
-            print(f"[source] {name}: {len(items)} item(s) so far")
+            found = await FETCHERS[name]()
+            items.extend(found)
+            if name == primary:
+                primary_found = len(found)
+            print(f"[source] {name}: +{len(found)} (total {len(items)})")
         except Exception as exc:
             print(f"[warn] {name} failed: {exc}")
+    if primary_found == 0 and items:
+        print(f"[source] primary={primary} produced no items — falling back to others")
     return items, primary
 
 

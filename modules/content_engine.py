@@ -144,7 +144,7 @@ async def fetch_fresh_github_ai_repos(limit: int = 5, max_age_days: int = 120) -
     async with httpx.AsyncClient(timeout=20.0) as client:
         resp = await client.get(api_url, headers=headers)
         if resp.status_code != 200:
-            return []
+            raise RuntimeError(f"GitHub Search API HTTP {resp.status_code}")
         data = resp.json()
 
     for repo in data.get("items", []):
@@ -189,7 +189,7 @@ async def fetch_hackernews_ai_gems(limit: int = 4, max_age_days: int = 7) -> lis
     async with httpx.AsyncClient(timeout=20.0) as client:
         resp = await client.get(api_url)
         if resp.status_code != 200:
-            return []
+            raise RuntimeError(f"Hacker News API HTTP {resp.status_code}")
         data = resp.json()
 
     for hit in data.get("hits", []):

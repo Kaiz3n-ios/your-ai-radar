@@ -14,6 +14,12 @@ on:
         default: "auto"
         type: choice
         options: ["auto", "digest"]             # manual "Run workflow" button
+      source:
+        description: "auto = rotation; or force trending / search / hn"
+        required: false
+        default: "auto"
+        type: choice
+        options: ["auto", "trending", "search", "hn"]
 
 # Needed so the job can commit the dedupe + history files back to the repo
 permissions:
@@ -38,8 +44,10 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           REFNAME: ${{ github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SOURCE_INPUT: ${{ github.event.inputs.source }}
         run: |
           echo "triggered by : $EVENT"
+          echo "source input: ${SOURCE_INPUT:-(auto)}"
           echo "cron         : ${SCHEDULE:-(not a scheduled run)}"
           echo "branch       : $REFNAME   (default branch: $DEFAULT_BRANCH)"
           if [ "$EVENT" = "schedule" ]; then
@@ -93,13 +101,20 @@ jobs:
           # Public channels whose post structure we learn from (comma separated usernames).
           # Empty = feature off. Override with a repo variable of the same name.
           STYLE_CHANNELS: ${{ vars.STYLE_CHANNELS || 'bestaitoolsai,Best_AI_tools' }}
+          # "auto" keeps the rotation; any other value forces that source for this run.
+          SOURCE_INPUT: ${{ github.event.inputs.source }}
           # Quality gate tuning
           MIN_STARS: "300"
           # A repo created before this many days ago is never announced as new
           MAX_REPO_AGE_DAYS: "120"
           MIN_STARS_HN: "40"
           MAX_POSTS_PER_RUN: "1"
-        run: python cloud_runner.py
+        run: |
+          ARGS=""
+          if [ "$SOURCE_INPUT" != "auto" ] && [ -n "$SOURCE_INPUT" ]; then
+            ARGS="--force-source $SOURCE_INPUT"
+          fi
+          python cloud_runner.py $ARGS
 
       # -------------------------------------------------- keep state in the repo
       - name: Save dedupe + history back to repo

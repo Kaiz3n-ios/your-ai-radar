@@ -39,11 +39,19 @@ from modules.content_engine import (
 
 BASE = Path(__file__).resolve().parent
 VERSION = (BASE / "VERSION").read_text(encoding="utf-8").strip() if (BASE / "VERSION").exists() else "dev"
+STYLE_CHANNELS = [c.strip() for c in os.getenv("STYLE_CHANNELS", "").split(",") if c.strip()]
+STYLE_MAX_AGE_HOURS = int(os.getenv("STYLE_MAX_AGE_HOURS", "24"))
+STYLE_BRIEF = ""          # set at runtime from the harvested style data
+
 SEEN_FILE = BASE / "data" / "seen_cloud.json"
 HISTORY_FILE = BASE / "data" / "history_cloud.json"
 
 # ---- tunables (env overridable, all default to sane values) -----------------
 MIN_STARS = int(os.getenv("MIN_STARS", "300") or "300")
+# How old a repo may be and still be announced as new. Trending is exempt (the
+# header claims "trending", which is true regardless of when it was created);
+# Search and HN are not, because those posts imply novelty.
+MAX_REPO_AGE_DAYS = int(os.getenv("MAX_REPO_AGE_DAYS", "120"))
 MIN_STARS_HN = int(os.getenv("MIN_STARS_HN", "40") or "40")
 MIN_DESC_CHARS = int(os.getenv("MIN_DESC_CHARS", "25") or "25")
 DIGEST_TOP_N = int(os.getenv("DIGEST_TOP_N", "5") or "5")
@@ -141,6 +149,16 @@ def passes_quality(item: DiscoveredItem) -> tuple[bool, str]:
             return False, f"only {item.stars_int} HN points (< {MIN_STARS_HN})"
     if re.search(r"^(test|todo|wip|my first|experiment)\b", item.title.strip().lower()):
         return False, "placeholder-looking title"
+
+    # freshness: a repo created in March cannot be announced as new in December
+    if item.created_at and item.source != "github_trending":
+        try:
+            created = dt.date.fromisoformat(item.created_at[:10])
+            age = (dt.date.today() - created).days
+            if age > MAX_REPO_AGE_DAYS:
+                return False, f"created {item.created_at[:10]} ({age}d old > {MAX_REPO_AGE_DAYS})"
+        except Exception:
+            pass
     return True, ""
 
 
@@ -199,11 +217,19 @@ def gemini_hint(status: int, body: str) -> str:
     return "unexpected response"
 
 
+def build_system_prompt() -> str:
+    """Base prompt plus the harvested style brief, when we have one."""
+    if not STYLE_BRIEF:
+        return SUMMARY_PROMPT
+    return f"{SUMMARY_PROMPT}\n\n{STYLE_BRIEF}"
+
+
 async def summarize(item: DiscoveredItem) -> tuple[str, str]:
     """Free-tier LLM summary. Returns ("","") when unavailable — never raises."""
     if LLM_PROVIDER not in ("groq", "gemini"):
         return "", ""
 
+    system_prompt = build_system_prompt()
     user_msg = f"Repo: {item.title}\nDescription: {item.description}"
     text = ""
 
@@ -222,7 +248,7 @@ async def summarize(item: DiscoveredItem) -> tuple[str, str]:
                         "temperature": 0.3,
                         "max_tokens": 200,
                         "messages": [
-                            {"role": "system", "content": SUMMARY_PROMPT},
+                            {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_msg},
                         ],
                     },
@@ -243,7 +269,7 @@ async def summarize(item: DiscoveredItem) -> tuple[str, str]:
                             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                             headers={"x-goog-api-key": key},
                             json={
-                                "systemInstruction": {"parts": [{"text": SUMMARY_PROMPT}]},
+                                "systemInstruction": {"parts": [{"text": system_prompt}]},
                                 "contents": [{"parts": [{"text": user_msg}]}],
                                 "generationConfig": {
                                     "temperature": 0.3,
@@ -466,6 +492,8 @@ async def main() -> None:
     ap.add_argument("--dry-run", action="store_true", help="print, do not post")
     ap.add_argument("--force-source", choices=list(FETCHERS), default=None)
     ap.add_argument("--test-llm", action="store_true", help="prove the LLM key works, then exit")
+    ap.add_argument("--harvest", action="store_true",
+                    help="refresh channel style data (STYLE_CHANNELS) and print the report, then exit")
     ap.add_argument("--allow-repeat", action="store_true",
                     help="ignore dedupe (repost something on purpose, e.g. after a failed state save)")
     args = ap.parse_args()
@@ -512,6 +540,38 @@ async def main() -> None:
         print(f"[channel] {channel_target} -> {channel_id}")
     else:
         channel_id = "@dryrun"
+
+    global STYLE_BRIEF
+    if args.harvest or STYLE_CHANNELS:
+        from modules import style_harvest
+        data = {}
+        if args.harvest:
+            print(f"[style] harvesting {', '.join(STYLE_CHANNELS) or '(no channels set)'} …")
+            data = await style_harvest.harvest(STYLE_CHANNELS)
+            if not args.dry_run:
+                style_harvest.save(data)
+        elif not style_harvest.is_fresh(STYLE_MAX_AGE_HOURS):
+            print("[style] refreshing channel style data …")
+            try:
+                data = await style_harvest.harvest(STYLE_CHANNELS)
+                style_harvest.save(data)
+            except Exception as exc:
+                print(f"[style] harvest failed ({exc.__class__.__name__}) — using cached data")
+                data = style_harvest.load()
+        else:
+            data = style_harvest.load()
+
+        for ch in data.get("channels", []):
+            print(f"[style] @{ch['channel']}: {ch.get('posts', 0)} posts · median {ch.get('median_views', '?')} views")
+        for sk in data.get("skipped", []):
+            print(f"[style] skipped {sk['channel']}: {sk['reason']}")
+        STYLE_BRIEF = data.get("brief", "")
+        if STYLE_BRIEF:
+            print(f"[style] brief loaded ({len(STYLE_BRIEF)} chars)")
+        if args.harvest:
+            print()
+            print(STYLE_BRIEF or "[style] no brief — not enough readable posts yet")
+            return
 
     history = load_history()
     seen = load_seen()

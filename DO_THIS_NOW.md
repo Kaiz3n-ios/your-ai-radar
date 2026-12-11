@@ -1030,3 +1030,150 @@ Your `data/` directory starts empty, so **the next run posts a repo you may alre
 (separate from the one you ran manually — nothing remembers it). From that run onward, dedupe is real.
 The Sunday digest also needs ≥2 posts in the last 7 days before it will publish, and it now says
 *"the N biggest free AI tools we posted this week"* instead of claiming view counts we cannot measure.
+
+---
+
+## §24. Style harvesting — learning from public channels, for $0
+
+Apify's free tier works (no card, $5/month, blocks instead of billing) but it is the wrong tool:
+Instagram/TikTok are video-first, and X's free tier is capped at **5 runs × 10 items with no API
+access**. Meanwhile `t.me/s/<channel>` returns **post text with view counts**, no key, no account.
+
+### Your three channels
+
+| Channel | Result |
+|---|---|
+| `bestaitoolsai` | **22.6K subs** · 17 readable posts · median **2,990 views** |
+| `Best_AI_tools` | **165K subs** · 5 readable posts · median **5,870 views** |
+| `BFMcfkxpQ9M0MWZk` | **HTTP 302 — invite link, no public preview.** Unreadable without joining; that one needs Engine 3 (MTProto), not HTTP |
+
+### The bug this was built to avoid
+
+The two newest posts on `bestaitoolsai` read **158 and 34 views** against a 2,990 median — because
+they were published minutes ago. Ranking by raw views would have taught us to write like the
+34-view post. So **posts younger than 48 h are excluded** and the exclusion is reported:
+
+```
+[style] @bestaitoolsai: 17 posts · median 2990 views   (3 post(s) younger than 48h excluded)
+```
+
+### What it learned from your niche, today
+
+```
+top 5 of 22 posts: opening line 47.6 chars · whole post 748 chars
+                   20% open with an emoji · 40% put a number in the opening line · 0% contain a link
+```
+
+Read that last one again: **0% of top performers put a link in the body.** Yours does — the repo URL
+sits in the text. Moving it into the button is the single cheapest change on the table.
+
+### How it feeds the posts
+
+The brief is appended to the LLM system prompt (verified: with a brief the prompt contains it *and*
+still contains the 12-year-old rule; without one it is byte-identical to before):
+
+```
+STYLE — posts that performed best in this niche recently looked like this
+(opening lines only, do not copy the wording):
+  · "Let AI build editable 3D models using Python. 🧊"
+  · "Prompt for Website Conversion"
+  · "A collection of highly polished AI animations 🎬"
+Averages for the top 5 posts: opening line 47.6 chars, whole post 748.0 chars…
+Match that shape. Keep the meaning accurate.
+```
+
+Structure only — URLs and @mentions are stripped, text is never republished.
+
+### Controls
+
+```bash
+# see what it currently thinks, posting nothing
+STYLE_CHANNELS=bestaitoolsai,Best_AI_tools python3 cloud_runner.py --harvest --dry-run
+
+# turn it off entirely
+STYLE_CHANNELS= python3 cloud_runner.py --dry-run
+```
+
+In the workflow it defaults to `bestaitoolsai,Best_AI_tools` and can be overridden by a repo
+variable `STYLE_CHANNELS` (Settings → Secrets and variables → Actions → Variables). Fetching is
+cached for 24 h, and any failure falls back to cached data — a network hiccup never blocks a post.
+
+### Tests
+
+`tests/test_style_harvest.py` — 22 offline assertions against two saved HTML fixtures: view parsing
+(`3.12K`), subscriber parsing, HTML stripping, the 48 h recency guard, top-quartile selection,
+feature fingerprints, and that the brief contains no URLs.
+
+---
+
+## §25. Freshness — a January repo cannot be announced in December
+
+You were right to push on this. The search source had **no creation filter** at all:
+
+```
+?q=(llm+OR+ai-agent+OR+mcp+OR+rag+OR+local-ai)+stars:>80&sort=updated
+```
+
+`sort=updated` means "a commit landed recently", not "this is new". Real output from that query:
+
+| created | age | repo |
+|---|---|---|
+| 2025-06-16 | **542 days** | ROCm/FastFlowLM |
+| 2025-06-16 | **497 days** | strands-agents/evals |
+| 2026-04-14 | 240 days | morluto/rea |
+
+Announcing any of those as a fresh find in December would be a lie your readers could check in one
+click.
+
+### Two layers, because one is not enough
+
+**Layer 1 — the query only sees recent repos**
+
+```
+created:>2026-08-12  +  sort=stars
+```
+
+| window | candidates returned | their ages |
+|---|---|---|
+| 120 days | 5 | 8, 46, 63, 64, 107 |
+| 30 days | 5 | 8, 15, 19, 21, 24 |
+
+Hacker News got the same treatment: `created_at_i>` is now part of the request, so "Show HN" means
+*this week's* Show HN, not a 2019 thread with 400 points.
+
+**Layer 2 — the gate, in case something slips through**
+
+```
+[skip] ccch1mneyyy/dsh-Go: created 2026-10-25 (46d old > 10)
+[skip] jub0t/Concat: created 2026-08-25 (107d old > 10)
+[posted] wrong-nebula/sculta · created 8d ago
+```
+
+Every post now prints the age of what it published, so the claim is auditable in the log.
+
+### The honest exception: Trending
+
+`github_trending` items are **exempt** from the age gate, deliberately. A 4-year-old repo can be
+trending today, and the header says "TRENDING", which is true. It never says "new". Search and HN
+posts imply novelty, so they are gated.
+
+### And the same rule for style
+
+Learned formats rot too. Style harvesting now keeps posts **48 h – 45 days** old: young enough for
+the view count to mean something, recent enough that the format is current. The note says which
+bound did the excluding:
+
+```
+excluded: 3 younger than 48h, 2 older than 45d
+```
+
+### Dials
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `MAX_REPO_AGE_DAYS` | 120 | oldest a repo may be and still be announced as new |
+| `STYLE_CHANNELS` | off | public channels to learn structure from |
+| `STYLE_MAX_AGE_HOURS` | 24 | how often the style data is re-fetched |
+
+Tests: `tests/test_freshness.py` — 17 assertions covering both bounds of the gate, the Trending
+exemption, the HN window (asserted on the real request URL), and the style age window.

@@ -1,3 +1,4 @@
+import datetime as dt
 import html
 import os
 import re
@@ -25,6 +26,7 @@ class DiscoveredItem:
     language: str
     stars_today: str = ""
     stars_int: int = 0          # numeric stars (or HN points) — used by the quality filter
+    created_at: str = ""        # ISO date the repo/story was created — freshness gate
     summary: str = ""           # LLM-written 1-2 lines (optional)
     who_for: str = ""           # LLM-written "who it's for" tag (optional)
 
@@ -111,15 +113,18 @@ async def fetch_github_trending(limit: int = 8) -> list[DiscoveredItem]:
     return items
 
 
-async def fetch_fresh_github_ai_repos(limit: int = 5) -> list[DiscoveredItem]:
+async def fetch_fresh_github_ai_repos(limit: int = 5, max_age_days: int = 120) -> list[DiscoveredItem]:
     """
     Uses GitHub's free unauthenticated public search API to find brand-new
     fast-rising AI / agent / MCP repositories with high star velocity.
     """
+    # `sort=updated` with no `created:` filter returns repos from 2019 that
+    # merely got a commit today — announcing those as "new" in December is a lie.
+    cutoff = (dt.date.today() - dt.timedelta(days=max_age_days)).isoformat()
     api_url = (
         "https://api.github.com/search/repositories"
-        "?q=(llm+OR+ai-agent+OR+mcp+OR+rag+OR+local-ai)+stars:>80"
-        "&sort=updated&order=desc&per_page=15"
+        f"?q=(llm+OR+ai-agent+OR+mcp+OR+rag+OR+local-ai)+stars:>80+created:>{cutoff}"
+        "&sort=stars&order=desc&per_page=20"
     )
     headers = _gh_headers()
     items: list[DiscoveredItem] = []
@@ -147,6 +152,7 @@ async def fetch_fresh_github_ai_repos(limit: int = 5) -> list[DiscoveredItem]:
                 stars=stars,
                 language=lang,
                 stars_int=int(repo.get("stargazers_count", 0) or 0),
+                created_at=(repo.get("created_at") or "")[:10],
             )
         )
         if len(items) >= limit:
@@ -155,14 +161,16 @@ async def fetch_fresh_github_ai_repos(limit: int = 5) -> list[DiscoveredItem]:
     return items
 
 
-async def fetch_hackernews_ai_gems(limit: int = 4) -> list[DiscoveredItem]:
+async def fetch_hackernews_ai_gems(limit: int = 4, max_age_days: int = 7) -> list[DiscoveredItem]:
     """
     Queries the 100% free Algolia Hacker News API for 'Show HN' AI tools & repos.
     """
     api_url = (
         "https://hn.algolia.com/api/v1/search_by_date"
         "?query=%22Show%20HN%22%20(AI%20OR%20LLM%20OR%20Open%20Source)"
-        "&tags=story&numericFilters=points>25&hitsPerPage=10"
+        "&tags=story"
+        f"&numericFilters=points>25,created_at_i>{int((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=max_age_days)).timestamp())}"
+        "&hitsPerPage=10"
     )
     items: list[DiscoveredItem] = []
 

@@ -60,8 +60,13 @@ jobs:
           LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Public channels whose post structure we learn from (comma separated usernames).
+          # Empty = feature off. Override with a repo variable of the same name.
+          STYLE_CHANNELS: ${{ vars.STYLE_CHANNELS || 'bestaitoolsai,Best_AI_tools' }}
           # Quality gate tuning
           MIN_STARS: "300"
+          # A repo created before this many days ago is never announced as new
+          MAX_REPO_AGE_DAYS: "120"
           MIN_STARS_HN: "40"
           MAX_POSTS_PER_RUN: "1"
         run: python cloud_runner.py

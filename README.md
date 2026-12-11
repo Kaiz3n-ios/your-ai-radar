@@ -76,7 +76,7 @@ unzip ai-telegram-growth-suite.zip && cd ai-telegram-growth-suite
 ## ⚡ Quick Start (Cloud, 30 minutes, $0)
 
 1. **Publish the Vault:** push `vault/index.html` to a repo, enable GitHub Pages → `https://<you>.github.io/ai-vault/`.
-2. **Engine 1 (24/7):** push this folder to a private GitHub repo, add the secrets
+2. **Engine 1 (24/7):** push this folder to a GitHub repo, add the secrets
    `BOT_TOKEN`, `BOT_USERNAME`, `TARGET_CHANNEL_ID`, `TARGET_CHANNEL_USERNAME`,
    `AFFILIATE_URL`, `AFFILIATE_BUTTON_TEXT` under *Settings → Secrets → Actions*, then run the
    **24/7 Auto AI Repo Radar** workflow once to test.

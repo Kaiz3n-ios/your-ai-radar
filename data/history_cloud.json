@@ -46,5 +46,17 @@
     "summary": "Keep massive tool outputs out of your coding assistant's memory so it runs faster and cheaper. Saves up to 99 percent of space using local search and sandboxing.",
     "description": "Free, local plugin that keeps tool output out of your coding agent's context window. Sandbox and SQLite FTS5 search, 99% fewer bytes in context. Works with Claude Code, Codex, Pi, OMP, OpenCode, Gemini CLI, Copilot CLI and 4 more agents. Zero telemetry.",
     "ts": "2026-12-11T07:26:33+00:00"
+  },
+  {
+    "key": "gh:forcedotcom/sf-skills",
+    "title": "forcedotcom/sf-skills",
+    "url": "https://github.com/forcedotcom/sf-skills",
+    "stars": "1,411",
+    "stars_int": 0,
+    "language": "Python",
+    "source": "github_trending",
+    "summary": "Use pre-built digital assistant skills from Salesforce to create custom applications faster with any AI tool.",
+    "description": "Salesforce's curated collection of agent skills for building applications. Optimized for Agentforce Vibes, compatible with all AI tools.",
+    "ts": "2026-12-11T07:28:31+00:00"
   }
 ]

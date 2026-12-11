@@ -21,10 +21,31 @@ OUT = ROOT / "cloudflare-worker" / "worker.js"
 VAULT = ROOT / "vault" / "index.html"
 
 MARKER = "__VAULT_HTML__"
+VERSION_FILE = ROOT / "VERSION"
+
+
+def stamp_build(core: str) -> str:
+    """Force const BUILD = "<VERSION>" so /health can never lie about the deploy."""
+    version = VERSION_FILE.read_text(encoding="utf-8").strip()
+    if not version:
+        raise SystemExit(f"❌ {VERSION_FILE} is empty")
+    new, n = re.subn(
+        r'const BUILD = "[^"]*";',
+        f'const BUILD = "{version}";',
+        core,
+        count=1,
+    )
+    if n != 1:
+        raise SystemExit("❌ could not find `const BUILD = \"...\";` to stamp")
+    return new
 
 
 def build() -> None:
-    core = CORE.read_text(encoding="utf-8")
+    raw = CORE.read_text(encoding="utf-8")
+    core = stamp_build(raw)
+    if core != raw:
+        # keep the source constant in sync so the two files cannot drift apart
+        CORE.write_text(core, encoding="utf-8")
     vault = VAULT.read_text(encoding="utf-8")
 
     # The page is injected as a JSON string literal -> safe for any characters.
@@ -42,7 +63,8 @@ def build() -> None:
     # sanity: no leftover markers, size, placeholder sanity
     assert MARKER not in out, "marker not replaced"
     kb = len(out.encode("utf-8")) / 1024
-    print(f"✅ Wrote {OUT.relative_to(ROOT)}  ({kb:.1f} KB)")
+    version = VERSION_FILE.read_text(encoding="utf-8").strip()
+    print(f"✅ Wrote {OUT.relative_to(ROOT)}  ({kb:.1f} KB)  BUILD={version} (stamped from VERSION)")
     print(f"   vault page: {len(vault) / 1024:.1f} KB inlined  ->  served at /vault")
     print(f"   free-plan limit is 10 MB raw / 3 MB compressed — plenty of headroom")
     if "--check" in __import__("sys").argv:

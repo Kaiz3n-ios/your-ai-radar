@@ -6,7 +6,14 @@ on:
   schedule:
     - cron: "17 4,10,16 * * *"    # 07:00, 13:00, 19:00 EAT — 3 posts/day
     - cron: "23 17 * * 0"         # Sundays 20:00 EAT — weekly digest
-  workflow_dispatch:             # manual "Run workflow" button
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "auto = normal post, digest = weekly roundup"
+        required: false
+        default: "auto"
+        type: choice
+        options: ["auto", "digest"]             # manual "Run workflow" button
 
 # Needed so the job can commit the dedupe + history files back to the repo
 permissions:
@@ -36,7 +43,7 @@ jobs:
 
       # ---------------------------------------------------------------- digest
       - name: Post weekly digest (Sundays only)
-        if: github.event.schedule == '23 17 * * 0'
+        if: github.event.schedule == '23 17 * * 0' || github.event.inputs.mode == 'digest'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           BOT_USERNAME: ${{ secrets.BOT_USERNAME }}
@@ -46,7 +53,7 @@ jobs:
 
       # ------------------------------------------------------------- daily post
       - name: Scrape & publish one fresh AI repo
-        if: github.event.schedule != '23 17 * * 0'
+        if: github.event.schedule != '23 17 * * 0' && github.event.inputs.mode != 'digest'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           BOT_USERNAME: ${{ secrets.BOT_USERNAME }}
@@ -78,6 +85,11 @@ jobs:
           git config user.name "ai-radar-bot"
           git config user.email "bot@users.noreply.github.com"
           mkdir -p data
+          # First run ever: these files do not exist yet, and `git add -f` on a
+          # missing pathspec exits non-zero — which turned a perfectly good post
+          # into a red build. Create them empty (the format is a JSON list).
+          [ -f data/seen_cloud.json ] || echo '[]' > data/seen_cloud.json
+          [ -f data/history_cloud.json ] || echo '[]' > data/history_cloud.json
           # -f because data/* is gitignored except these two files; without it
           # the add fails silently and dedupe never persists (the duplicate-post bug)
           git add -f data/seen_cloud.json data/history_cloud.json

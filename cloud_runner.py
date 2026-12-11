@@ -24,6 +24,7 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -52,6 +53,9 @@ MIN_STARS = int(os.getenv("MIN_STARS", "300") or "300")
 # header claims "trending", which is true regardless of when it was created);
 # Search and HN are not, because those posts imply novelty.
 MAX_REPO_AGE_DAYS = int(os.getenv("MAX_REPO_AGE_DAYS", "120"))
+# Two triggers exist (GitHub's cron backup + the Cloudflare dispatcher). If both
+# fire, this prevents two different repos going out minutes apart.
+MIN_MINUTES_BETWEEN_POSTS = int(os.getenv("MIN_MINUTES_BETWEEN_POSTS", "90"))
 MIN_STARS_HN = int(os.getenv("MIN_STARS_HN", "40") or "40")
 MIN_DESC_CHARS = int(os.getenv("MIN_DESC_CHARS", "25") or "25")
 DIGEST_TOP_N = int(os.getenv("DIGEST_TOP_N", "5") or "5")
@@ -63,9 +67,13 @@ def load_seen() -> set[str]:
     if not SEEN_FILE.exists():
         return set()
     try:
-        return set(json.loads(SEEN_FILE.read_text(encoding="utf-8")))
+        data = json.loads(SEEN_FILE.read_text(encoding="utf-8"))
     except Exception:
         return set()
+    # a dict/list-of-non-strings means the file is corrupted, not that those are keys
+    if not isinstance(data, list):
+        return set()
+    return {k for k in data if isinstance(k, str)}
 
 
 def save_seen(seen: set[str]) -> None:
@@ -83,8 +91,10 @@ def recent_history_keys(history: list[dict], days: int = 14) -> set[str]:
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
     keys: set[str] = set()
     for entry in history:
-        key = (entry or {}).get("key")
-        if not key:
+        if not isinstance(entry, dict):   # corrupt state must never kill a run
+            continue
+        key = entry.get("key")
+        if not key or not isinstance(key, str):
             continue
         try:
             ts = dt.datetime.fromisoformat(str(entry.get("ts", "")))
@@ -103,7 +113,9 @@ def load_history() -> list[dict]:
         return []
     try:
         data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
+        # Anything that is not a dict would blow up when the digest reads
+        # h["slug"], so drop junk instead of trusting the file.
+        return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
     except Exception:
         return []
 
@@ -364,9 +376,11 @@ async def discover(forced_source: str | None = None) -> tuple[list[DiscoveredIte
 # ================================================================== Telegram
 def build_keyboard(item: DiscoveredItem, bot_username: str, affine: tuple[str, str]) -> list:
     aff_text, aff_url = affine
+    # Percent-encode both params. Unencoded, a title containing "&" or "#"
+    # truncated the share text, and a URL with "?" leaked its own query.
     share = (
-        "https://t.me/share/url?url=" + item.url
-        + "&text=" + "Free AI repo worth a look: " + item.title
+        "https://t.me/share/url?url=" + quote(item.url, safe="")
+        + "&text=" + quote("Free AI repo worth a look: " + item.title, safe="")
     )
     buttons = [
         [{"text": "📂 Open Repo / Tool", "url": item.url}],
@@ -574,6 +588,21 @@ async def main() -> None:
             return
 
     history = load_history()
+
+    # double-trigger guard: Cloudflare dispatches, GitHub's cron may also fire
+    if history and not args.allow_repeat and not args.digest:
+        try:
+            last = dt.datetime.fromisoformat(history[-1]["ts"])
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=dt.timezone.utc)
+            mins = (dt.datetime.now(dt.timezone.utc) - last).total_seconds() / 60
+            if mins < MIN_MINUTES_BETWEEN_POSTS:
+                print(f"[guard] last post was {mins:.0f} min ago (< {MIN_MINUTES_BETWEEN_POSTS}) — "
+                      f"skipping to avoid a double post (use --allow-repeat to override)")
+                return
+        except Exception:
+            pass
+
     seen = load_seen()
     if args.allow_repeat:
         print(f"[dedupe] --allow-repeat: ignoring {len(seen)} seen keys")
@@ -640,7 +669,9 @@ async def main() -> None:
                     }
                 )
                 posted += 1
-                print(f"[posted] {item.title}")
+                # Never say "posted" when nothing was sent: this exact
+                # ambiguity is what made a dry run look like a live post.
+                print(("[dry-run] would post: " if args.dry_run else "[posted] ") + item.title)
 
                 if posted >= max_posts:
                     break
@@ -653,9 +684,12 @@ async def main() -> None:
             save_seen(seen)
             save_history(history)
             print(f"[state] saved seen={len(seen)} history={len(history)}")
-        if posted == 0:
+        if posted == 0 and not args.dry_run:
             print("::warning::no post published this run — check the [skip]/[source] lines above")
-    print(f"[done] posted={posted} · seen={len(seen)} · history={len(history)}")
+    if args.dry_run:
+        print(f"[done] dry-run: would_post={posted} · nothing sent · nothing saved")
+    else:
+        print(f"[done] posted={posted} · seen={len(seen)} · history={len(history)}")
 
 
 if __name__ == "__main__":

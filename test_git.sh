@@ -13,8 +13,11 @@
 set -uo pipefail
 
 REPO="${1:-}"
+fail=0
 ok()   { printf '  ✅ %s\n' "$1"; }
-bad()  { printf '  ❌ %s\n' "$1"; }
+# `bad` must fail the exit code: the header promises "Exit 0 = a push will work",
+# and a broken repo / rejected auth used to still exit 0.
+bad()  { printf '  ❌ %s\n' "$1"; fail=1; }
 warn() { printf '  ⚠️  %s\n' "$1"; }
 info() { printf '  ℹ️  %s\n' "$1"; }
 
@@ -94,3 +97,5 @@ fi
 
 echo "─────────────────────────────────────────"
 echo "Nothing was changed by this script."
+[ "$fail" -eq 0 ] || echo "Result: something above needs fixing before you push."
+exit "$fail"

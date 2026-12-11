@@ -23,10 +23,27 @@ compatibility_date = "2024-11-01"
 binding = "REFERRAL_KV"
 id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"
 
+# ---------------------------------------------------------------------------
+#  Cron Triggers — this is what actually makes posting punctual.
+#  GitHub's own schedule: never fired for this repo, and drifts 5-20 min when it
+#  does. Cloudflare fires on time and dispatches the workflow via the API.
+#  Times are UTC: 04:17 / 10:17 / 16:17 = 07:17 / 13:17 / 19:17 EAT.
+#  Dashboard: Worker -> Settings -> Trigger Events -> Cron Triggers -> Add.
+#  Keep the GitHub `schedule:` block as a backup; the runner refuses to post
+#  twice inside 90 minutes, so a double trigger cannot double-post.
+# ---------------------------------------------------------------------------
+[triggers]
+crons = ["17 4,10,16 * * *"]
+
 [vars]
 TARGET_CHANNEL_ID = "-1005976225416"
 TARGET_CHANNEL_USERNAME = "@yourairadar"
 REQUIRED_INVITES = "3"
+# --- cron dispatcher (needs the GITHUB_DISPATCH_TOKEN secret) ---
+GITHUB_DISPATCH_REPO = "Kaiz3n-ios/your-ai-radar"
+GITHUB_WORKFLOW_FILE = "auto_radar.yml"
+GITHUB_REF = "main"
+AIRADAR_CRON_ENABLED = "true"
 VAULT_REWARD_TITLE = "The Ultimate Free AI Vault (132 tools)"
 # VAULT_REWARD_URL: omit it on purpose. The Worker serves the vault itself at
 # <worker-url>/vault, so messages always have a working reward link.

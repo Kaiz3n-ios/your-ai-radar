@@ -14,10 +14,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="$(cat "$ROOT/VERSION" 2>/dev/null || echo 0.0.0)"
+VERSION="$(cat "$ROOT/VERSION" 2>/dev/null || true)"
+[ -n "$VERSION" ] || { echo "❌ $ROOT/VERSION is missing or empty"; exit 1; }
+case "$VERSION" in [0-9]*) : ;; *) echo "❌ VERSION must start with a digit (got '$VERSION')"; exit 1 ;; esac
 OUT="${1:-$(dirname "$ROOT")}"
+mkdir -p "$OUT" || { echo "❌ cannot create output dir $OUT"; exit 1; }
 PKG="ai-telegram-growth-suite"
-STAGE="$(mktemp -d)/$PKG-$VERSION"
+BUILDTMP="$(mktemp -d)"
+STAGE="$BUILDTMP/$PKG-$VERSION"
+trap 'rm -rf "$BUILDTMP"' EXIT
 
 echo "🔨 building $PKG $VERSION"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" "$STAGE/etc/init.d" \
@@ -189,11 +194,27 @@ LOG=/var/log/$NAME.log
 PY="$APP_DIR/.venv/bin/python"; [ -x "$PY" ] || PY=python3
 ARGS="${AIRADAR_ARGS:-}"
 
-run_as() {
-    if [ -n "${AIRADAR_USER:-}" ]; then
-        su -s /bin/sh -c "$1" "$AIRADAR_USER"
+# A non-root AIRADAR_USER cannot write /run/airadar.pid, so the old
+# su + "echo $! > pidfile" approach silently reported "failed to start".
+# start-stop-daemon (Debian, always present with dpkg) drops privileges and
+# writes the pidfile as root. Fallback keeps working if it is missing.
+spawn() {
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+        if [ -n "${AIRADAR_USER:-}" ]; then
+            start-stop-daemon --start --quiet --background --make-pidfile \
+                --pidfile "$PIDFILE" --chuid "$AIRADAR_USER" --chdir "$APP_DIR" \
+                --startas "$PY" -- main.py $ARGS >> "$LOG" 2>&1
+        else
+            start-stop-daemon --start --quiet --background --make-pidfile \
+                --pidfile "$PIDFILE" --chdir "$APP_DIR" \
+                --startas "$PY" -- main.py $ARGS >> "$LOG" 2>&1
+        fi
     else
-        sh -c "$1"
+        if [ -n "${AIRADAR_USER:-}" ]; then
+            su -s /bin/sh -c "cd '$APP_DIR' && nohup '$PY' main.py $ARGS >> '$LOG' 2>&1 & echo \$! > '$PIDFILE'" "$AIRADAR_USER"
+        else
+            ( cd "$APP_DIR" && nohup "$PY" main.py $ARGS >> "$LOG" 2>&1 & echo $! > "$PIDFILE" )
+        fi
     fi
 }
 
@@ -210,7 +231,7 @@ case "$1" in
     echo "Starting $NAME…"
     cd "$APP_DIR" || exit 1
     mkdir -p "$(dirname "$LOG")"; touch "$LOG"
-    run_as "cd '$APP_DIR' && nohup '$PY' main.py $ARGS >> '$LOG' 2>&1 & echo \$! > '$PIDFILE'"
+    spawn
     sleep 2
     if is_running; then echo "$NAME started (pid $(cat $PIDFILE))"; else echo "$NAME failed to start — see $LOG"; tail -n 15 "$LOG" 2>/dev/null; exit 7; fi
     ;;
@@ -313,6 +334,12 @@ case "$1" in
 esac
 exit 0
 EOS
+# dpkg must ask before overwriting an edited /etc/default/airadar on upgrade
+cat > "$STAGE/DEBIAN/conffiles" <<'EOS'
+/etc/default/airadar
+/etc/init.d/airadar
+EOS
+
 chmod 755 "$STAGE/DEBIAN/postinst"
 
 cat > "$STAGE/DEBIAN/prerm" <<'EOS'

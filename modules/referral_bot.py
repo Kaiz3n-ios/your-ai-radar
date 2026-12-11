@@ -1,4 +1,6 @@
 import html
+from urllib.parse import quote
+
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
@@ -32,7 +34,9 @@ def build_post_keyboard(repo_url: str, bot_username: str = "") -> InlineKeyboard
     2. Viral Vault Hook (drives channel readers into the Referral Bot!)
     3. Optional Monetization / Affiliate CTA button
     """
-    share_url = f"https://t.me/share/url?url={repo_url}"
+    # Telegram invite links contain "+", which decodes as a SPACE inside a query
+    # string, so the shared link arrived broken. Encode it.
+    share_url = "https://t.me/share/url?url=" + quote(repo_url, safe="")
     rows = [
         [InlineKeyboardButton(text="📂 Open Repo / Tool", url=repo_url)],
         [InlineKeyboardButton(text="📤 Share", url=share_url)],
@@ -108,9 +112,14 @@ def create_bot_router(db: Database) -> Router:
             f"Use /stats to check progress or /leaderboard to see top contributors!"
         )
 
+        # Encode the invite link: t.me/+hash contains "+", which a query string
+        # decodes as a space, so the friend landed on a broken URL.
         share_url = (
-            f"https://t.me/share/url?url={invite_link}"
-            f"&text=Found%20a%20sick%20Telegram%20channel%20dropping%20daily%20free%20AI%20GitHub%20repos%20%26%20dev%20tools%20%F0%9F%94%A5"
+            "https://t.me/share/url?url=" + quote(invite_link, safe="")
+            + "&text=" + quote(
+                "Found a sick Telegram channel dropping daily free AI GitHub "
+                "repos & dev tools 🔥", safe=""
+            )
         )
 
         kb_rows = [

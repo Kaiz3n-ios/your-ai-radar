@@ -15,6 +15,7 @@ builder (with your AI channel sitting right in your Telegram Bio!).
 import asyncio
 import html
 import logging
+import sys
 from telethon import TelegramClient, events
 
 from config import settings
@@ -23,17 +24,18 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("keyword_listener")
 
 
-async def run_keyword_listener() -> None:
+async def run_keyword_listener() -> int:
+    """Returns a process exit code: 2 = not configured, 0 = ran and disconnected."""
     if not settings.tg_api_id or not settings.tg_api_hash:
         logger.error(
             "Missing TG_API_ID or TG_API_HASH in .env! "
             "Get them free in 30 seconds at https://my.telegram.org"
         )
-        return
+        return 2  # a supervisor must see this as a failure, not a clean exit
 
     if not settings.watch_groups:
         logger.error("WATCH_GROUPS is empty in .env! Add public @usernames to monitor.")
-        return
+        return 2
 
     session_file = str(settings.db_path.parent / "listener_account")
     client = TelegramClient(session_file, settings.tg_api_id, settings.tg_api_hash)
@@ -86,7 +88,8 @@ async def run_keyword_listener() -> None:
         logger.info("Sent keyword alert [%s] from @%s", matched_kw, chat_username)
 
     await client.run_until_disconnected()
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(run_keyword_listener())
+    sys.exit(asyncio.run(run_keyword_listener()))

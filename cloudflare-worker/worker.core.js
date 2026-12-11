@@ -23,8 +23,8 @@
  *   /webhook          Telegram updates (POST, secret header verified)
  */
 
-const BUILD = "1.2.4";   // bump when you paste a new worker.js — visible at /health
-const ROUTES = ["/", "/vault", "/health", "/selftest", "/setup-webhook", "/webhook"];
+const BUILD = "1.10.3";   // bump when you paste a new worker.js — visible at /health
+const ROUTES = ["/", "/vault", "/health", "/selftest", "/setup-webhook", "/webhook", "/cron-selftest", "/cron-run"];
 
 const VAULT_HTML = __VAULT_HTML__;
 
@@ -89,11 +89,19 @@ function escapeHtml(str = "") {
 }
 
 async function tgApi(botToken, method, body) {
-  const resp = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  let resp;
+  try {
+    resp = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    // A DNS/TLS/network failure must look like a normal API failure, otherwise
+    // the whole command dies before the user gets any reply.
+    // Never include err.message: it contains the bot-token URL.
+    return { ok: false, description: `network error calling ${method}` };
+  }
   try {
     return await resp.json();
   } catch {
@@ -182,9 +190,92 @@ function statusPage(env, origin) {
 </body></html>`;
 }
 
+
+/* ----------------------------------------------------------------- cron dispatch
+ * GitHub's own `schedule:` trigger has never fired for this repo, and even when
+ * it works it drifts 5-20 minutes. This Worker's cron trigger fires on time, so
+ * it dispatches the workflow itself:
+ *
+ *   Cloudflare cron  ->  POST /repos/{repo}/actions/workflows/{file}/dispatches
+ *                    ->  GitHub runs auto_radar.yml immediately
+ *
+ * Needs: var GITHUB_DISPATCH_REPO ("owner/repo"), optional GITHUB_WORKFLOW_FILE
+ * (default auto_radar.yml), optional GITHUB_REF (default main), and secret
+ * GITHUB_DISPATCH_TOKEN (fine-grained PAT, Actions: write).
+ * ---------------------------------------------------------------- */
+
+function cronConfig(env) {
+  return {
+    repo: String(env.GITHUB_DISPATCH_REPO || "").trim(),
+    workflow: String(env.GITHUB_WORKFLOW_FILE || "auto_radar.yml").trim(),
+    ref: String(env.GITHUB_REF || "main").trim(),
+    token: String(env.GITHUB_DISPATCH_TOKEN || "").trim(),
+  };
+}
+
+function cronIssues(env) {
+  const c = cronConfig(env);
+  const issues = [];
+  if (!c.repo || !/^[\w.-]+\/[\w.-]+$/.test(c.repo)) issues.push('GITHUB_DISPATCH_REPO must look like "owner/repo"');
+  if (!c.token) issues.push("GITHUB_DISPATCH_TOKEN secret is missing (needs Actions: write)");
+  if (!c.workflow.endsWith(".yml") && !c.workflow.endsWith(".yaml")) issues.push("GITHUB_WORKFLOW_FILE should end in .yml");
+  return issues;
+}
+
+async function dispatchWorkflow(env, note = "", mode = "auto") {
+  const c = cronConfig(env);
+  const issues = cronIssues(env);
+  if (issues.length) return { ok: false, error: issues.join("; ") };
+
+  const res = await fetch(
+    `https://api.github.com/repos/${c.repo}/actions/workflows/${encodeURIComponent(c.workflow)}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${c.token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "airadar-cron",
+        "Content-Type": "application/json",
+      },
+      // `inputs` only when needed: a workflow without declared inputs rejects
+      // any payload containing them (HTTP 422).
+      body: JSON.stringify(mode === "digest" ? { ref: c.ref, inputs: { mode: "digest" } } : { ref: c.ref }),
+    },
+  );
+
+  if (res.status === 204) return { ok: true, status: 204, repo: c.repo, workflow: c.workflow, ref: c.ref, mode, note };
+  let detail = "";
+  try { detail = (await res.text()).slice(0, 300); } catch (e) { detail = ""; }
+  return { ok: false, status: res.status, error: dispatchHint(res.status, detail), detail };
+}
+
+function dispatchHint(status, detail) {
+  if (status === 401) return "PAT rejected — regenerate it (expired or wrong token)";
+  if (status === 403) return "PAT lacks permission — fine-grained token needs Actions: write on this repo";
+  if (status === 404) return "repo/workflow not found, or the token cannot see it (private repo needs repo access)";
+  if (status === 422) return "ref not found — check GITHUB_REF matches your default branch";
+  return `HTTP ${status} ${detail}`.trim();
+}
+
 /* ------------------------------------------------------------------ worker */
 
 export default {
+  /* Cloudflare Cron Trigger entry point — see [triggers] in wrangler.toml */
+  async scheduled(event, env, ctx) {
+    if (env.AIRADAR_CRON_ENABLED === "false") {
+      console.log("[cron] disabled by AIRADAR_CRON_ENABLED=false");
+      return;
+    }
+    // the Sunday-digest cron needs inputs.mode=digest; workflow_dispatch carries
+    // no `github.event.schedule`, so the workflow cannot tell on its own
+    const digestCron = String(env.GITHUB_DIGEST_CRON || "23 17 * * 0").trim();
+    const isDigest = String(event.cron || "").trim() === digestCron;
+    const out = await dispatchWorkflow(env, `cron ${event.cron || "?"}`, isDigest ? "digest" : "auto");
+    if (out.ok) console.log(`[cron] dispatched ${out.repo}/${out.workflow}@${out.ref} (${event.cron})`);
+    else console.error(`[cron] dispatch failed: ${out.error}`);
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -209,6 +300,36 @@ export default {
       });
     }
 
+    /* ---- is the cron dispatcher wired up? (fires nothing) -------------- */
+    if (path === "/cron-selftest") {
+      const issues = cronIssues(env);
+      const c = cronConfig(env);
+      return new Response(JSON.stringify({
+        ok: issues.length === 0,
+        build: BUILD,
+        repo: c.repo || "(missing)",
+        workflow: c.workflow,
+        ref: c.ref,
+        token: c.token ? "set" : "missing",
+        issues,
+        fires: env.AIRADAR_CRON_ENABLED === "false" ? "DISABLED by AIRADAR_CRON_ENABLED=false" : "enabled",
+        note: "This endpoint never dispatches. Use POST /cron-run (with ?key=WEBHOOK_SECRET) to test a real dispatch.",
+      }, null, 2), { headers: { "Content-Type": "application/json" } });
+    }
+
+    /* ---- fire the workflow once, by hand (auth required) --------------- */
+    if (path === "/cron-run") {
+      if (url.searchParams.get("key") !== env.WEBHOOK_SECRET) {
+        return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), {
+          status: 401, headers: { "Content-Type": "application/json" },
+        });
+      }
+      const out = await dispatchWorkflow(env, "manual");
+      return new Response(JSON.stringify(out, null, 2), {
+        status: out.ok ? 200 : 502, headers: { "Content-Type": "application/json" },
+      });
+    }
+
     /* ---- config health audit ------------------------------------------- */
     if (path === "/health") {
       const issues = configIssues(env);
@@ -228,6 +349,7 @@ export default {
           deployed_at_hint: "if 'build' is missing from this response, an OLD worker.js is live",
           kv_binding: env.REFERRAL_KV ? "bound" : "missing",
           bot_token: String(env.BOT_TOKEN || "") ? "set" : "missing",
+          cron_dispatch: cronIssues(env).length === 0 ? "ready" : cronIssues(env).join("; "),
           webhook_secret: env.WEBHOOK_SECRET ? "set" : "missing",
         },
       };
@@ -393,12 +515,19 @@ export default {
     } catch {
       return new Response("invalid JSON", { status: 400 });
     }
+    // JSON.parse("null") / "5" / "\"str\"" all succeed but are not updates.
+    if (!update || typeof update !== "object" || Array.isArray(update)) {
+      return new Response("ignored: not an update object", { status: 200 });
+    }
 
     try {
       return await handleUpdate(update, env, url);
     } catch (err) {
+      // Log it, but answer 200. A 5xx makes Telegram re-deliver the same
+      // update, so one blocked user / one 429 becomes an endless retry storm.
       console.error("update handler failed:", err && err.stack ? err.stack : err);
-      return new Response(`worker error: ${err.message || err}`, { status: 500 });
+      // Do NOT echo err.message: a failed fetch puts the bot-token URL in it.
+      return new Response("ok: error logged", { status: 200 });
     }
   },
 };
@@ -433,6 +562,18 @@ async function handleUpdate(update, env, url) {
       const userKey = `user:${user.id}`;
       let userData = await env.REFERRAL_KV.get(userKey, { type: "json" });
       if (!userData) {
+        userData = {
+          user_id: user.id,
+          first_name: user.first_name || "Builder",
+          username: user.username || "",
+          invite_link: "",
+          invites_count: 0,
+          vault_unlocked: false,
+        };
+      }
+      // A legacy/garbage KV value (string, number, array) would make the next
+      // property assignment throw and 500 every command this user ever sends.
+      if (typeof userData !== "object" || Array.isArray(userData) || userData === null) {
         userData = {
           user_id: user.id,
           first_name: user.first_name || "Builder",

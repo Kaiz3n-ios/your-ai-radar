@@ -1177,3 +1177,196 @@ excluded: 3 younger than 48h, 2 older than 45d
 
 Tests: `tests/test_freshness.py` — 17 assertions covering both bounds of the gate, the Trending
 exemption, the HN window (asserted on the real request URL), and the style age window.
+
+---
+
+## §26. The scheduler that actually fires: Cloudflare cron → GitHub dispatch
+
+Three attempts, no scheduled run. GitHub's `schedule:` has never fired for this repo, and even when
+it works it drifts 5–20 minutes. So stop waiting for it: **your Worker now has a cron trigger** and
+dispatches the workflow through the API.
+
+```
+Cloudflare cron (04:17 / 10:17 / 16:17 UTC)
+   → POST /repos/{repo}/actions/workflows/auto_radar.yml/dispatches
+      → GitHub runs the workflow immediately
+```
+
+Cloudflare gives every account **5 cron triggers free, no card** — the same Worker that runs your
+referral bot. Nothing new to sign up for.
+
+### Deploy, in this order (order matters)
+
+**1. Push the suite first** — the workflow now declares a `mode` input:
+
+```bash
+cd ~/Downloads && unzip -o ai-telegram-growth-suite_1.10.0.zip
+SUITE="$HOME/Downloads/ai-telegram-growth-suite-1.10.0"
+cd ~/your-ai-radar && "$SUITE/push_update.sh" "$SUITE"
+```
+
+**2. Make a fine-grained PAT** (free, no card): github.com/settings/personal-access-tokens/new
+- Repository access → **Only select repositories** → `your-ai-radar`
+- Permissions → **Actions: Read and write** · **Contents: Read**
+- Expiry: 90 days (diary it — an expired PAT silently stops the schedule)
+
+**3. Worker → Settings → Variables and Secrets**
+
+| Name | Type | Value |
+|---|---|---|
+| `GITHUB_DISPATCH_REPO` | Text | `Kaiz3n-ios/your-ai-radar` |
+| `GITHUB_WORKFLOW_FILE` | Text | `auto_radar.yml` |
+| `GITHUB_REF` | Text | `main` |
+| `AIRADAR_CRON_ENABLED` | Text | `true` |
+| `GITHUB_DISPATCH_TOKEN` | **Secret** | the `github_pat_…` string |
+| `GITHUB_DIGEST_CRON` | Text *(optional)* | `23 17 * * 0` |
+
+**4. Paste the new `worker.js`** (135.7 KB) in the dashboard editor, Deploy.
+
+**5. Worker → Settings →Trigger Events → Cron Triggers → Add**
+
+```
+17 4,10,16 * * *      ← 07:17 / 13:17 / 19:17 EAT, daily posts
+23 17 * * 0           ← Sunday 20:23 EAT, weekly digest
+```
+
+### Prove it in three calls
+
+```bash
+W=https://airadar-referral-bot.dmbugua424.workers.dev
+
+curl -s $W/version                       # must show build 1.3.0
+curl -s $W/cron-selftest                 # ok:true, token:"set", fires:"enabled"
+curl -s "$W/cron-run?key=YOUR_WEBHOOK_SECRET"   # ok:true → a workflow run starts in ~10s
+```
+
+`/cron-selftest` never fires anything. `/cron-run` needs your `WEBHOOK_SECRET`, fires exactly one run,
+and maps failures to a fix: `401` expired PAT · `403` needs Actions: write · `404` repo not visible to
+the token · `422` wrong ref.
+
+### Why two schedulers cannot double-post
+
+`MIN_MINUTES_BETWEEN_POSTS=90` (new): if the last post in history is younger than 90 minutes, the run
+exits immediately with `[guard] last post was 10 min ago (< 90) — skipping`. So leaving GitHub's
+`schedule:` block in place as a backup is safe — worst case is one ignored run, never two posts.
+
+### The digest bug this uncovered
+
+`workflow_dispatch` carries **no `github.event.schedule`**, so under the dispatcher the digest step
+could never have matched its condition — and worse, the *daily* step's `!=` would have been true every
+Sunday. Fixed both ways:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      mode: { type: choice, options: [auto, digest], default: auto }
+
+- name: Post weekly digest
+  if: github.event.schedule == '23 17 * * 0' || github.event.inputs.mode == 'digest'
+- name: Scrape & publish
+  if: github.event.schedule != '23 17 * * 0' && github.event.inputs.mode != 'digest'
+```
+
+The Worker only sends `inputs` for the digest cron, so the daily dispatch stays byte-identical to
+before — a workflow without declared inputs rejects any payload carrying them (HTTP 422).
+
+Verified with mocked fetch: daily payload `{"ref":"main"}`, digest payload
+`{"ref":"main","inputs":{"mode":"digest"}}`, missing token makes **zero** network calls,
+`AIRADAR_CRON_ENABLED=false` disables it, `/cron-run` without the key returns 401.
+
+---
+
+## §27. The A–Z stress test (1.10.3) — 23 real bugs found and fixed
+
+Before deploying anything, every Python module, the Worker, the shell scripts and the
+packaging were put under a written test harness. **Round 1 (§27) found 13 bugs; round 2
+(§27.1) found 9 more.** Nothing below is theoretical: each bug was
+reproduced by a failing assertion first, then fixed, then the assertion turned green.
+
+### How to run the whole audit yourself
+
+```bash
+cd ai-telegram-growth-suite
+python3 tests/stress_python.py            # 127 checks — parsers, freshness, LLM, formatting
+python3 tests/stress_extras.py            # 239 checks — SQLite, config, vault, workflow, shell
+node    tests/stress_worker.mjs           # 89 checks  — routes, auth, cron, referral engine
+python3 tests/test_build_consistency.py   # 75 checks  — versions, packages, secrets, docs
+python3 tests/test_llm_parse.py tests/test_style_harvest.py tests/test_freshness.py
+```
+
+Everything is offline. No token, no network, no channel, no cost.
+
+### Bugs found in the Worker (`worker.core.js`)
+
+| # | Bug | What it did in production | Fix |
+|---|-----|---------------------------|-----|
+| 1 | `JSON.parse("null")` succeeded, then `update.message` threw | A single malformed delivery returned 500 | Reject any non-object body with 200 |
+| 2 | Error boundary returned `500 worker error: <err.message>` | Telegram **re-delivers** a 5xx forever — one blocked user became an endless retry storm | Log the error, answer `200` |
+| 3 | `err.message` was echoed to the caller | A failed `fetch` puts the **bot-token URL** in the message | Never echo it; return a fixed string |
+| 4 | `tgApi()` did not catch a network-level throw | DNS/TLS blip aborted `/start` with **no reply at all** | Return `{ok:false, description}` like a normal API error |
+| 5 | A non-object value in KV was trusted | `userData.first_name = …` on a string threw → that user's **every** command 500'd forever | Validate the shape, rebuild the record if it is junk |
+| 6 | `BUILD` was hard-coded `1.3.0` | `/health` and `/version` would have said **1.3.0** on a 1.10.x deploy | `build_worker.py` now stamps `BUILD` from `VERSION`, in both files |
+
+### Bugs found in Python
+
+| # | Bug | Effect | Fix |
+|---|-----|--------|-----|
+| 7 | `_stars_to_int` stripped non-digits | `"12.5k"` → **125**, `"1.2K"` → **12**, `"3M"` → **3** → silently failed the 300-star gate | k/M/B regex + multiplier |
+| 8 | Post body was unbounded | A 20 000-char description guaranteed a Telegram **400** (>4096) | Truncate body to 700 chars + `…` |
+| 9 | `recent_history_keys` assumed dicts | One int in the history file → `AttributeError`, no post that run | `isinstance(entry, dict)` |
+| 10 | `load_seen` accepted any JSON | A dict yielded its *keys* as "seen" repos; a string yielded characters → nothing ever posted again | List check + per-item `str` check |
+
+### Bugs found in the build/packaging
+
+| # | Bug | Effect | Fix |
+|---|-----|--------|-----|
+| 11 | `/etc/default/airadar` was not a `conffiles` entry | Your edits were silently overwritten on upgrade | `DEBIAN/conffiles` lists it and the init script |
+| 12 | With `AIRADAR_USER` set, `su … echo $! > /run/airadar.pid` could not write | `airadar start` reported "failed to start" while the bot was running | `start-stop-daemon --chuid --make-pidfile`, with a fallback |
+| 13 | `build_deb.sh /new/dir` failed with a raw `dpkg-deb` error; staging dir leaked | Confusing failure + a full suite copy left in `/tmp` per build | `mkdir -p "$OUT"`, `trap … EXIT` cleanup, VERSION guard |
+
+Also: `main.py --help` used to start the bot and die with `TelegramUnauthorizedError`;
+it now prints usage before loading `.env` or touching the network.
+And `build_zip.sh` is new — the release zip is now reproducible instead of hand-staged.
+
+### The verification story
+
+The worker harness originally authenticated with `?secret=…`, but the webhook authenticates
+with the `X-Telegram-Bot-Api-Secret-Token` **header**. Every "malformed update doesn't crash"
+test was therefore passing on a 403 it never reached. That is exactly the class of false green
+this audit existed to kill — the harness now asserts the *handled* status, not just "not 500".
+
+### §27.1 Round 2 — the surface round 1 only syntax-checked
+
+Round 1 covered the radar pipeline and the Worker. Round 2 went after the SQLite layer,
+the aiogram bot helpers, config, the Vault HTML, the workflow's shell body, the 11 shell
+scripts, requirements pinning, and the real entry points. **9 more bugs found, all fixed.**
+
+| # | Area | Bug | What it did | Fix |
+|---|------|-----|-------------|-----|
+| 14 | `modules/database.py` | A join from a referrer who is not in `users` still inserted the `referral_joins` row | `invited_user_id` is UNIQUE, so that invited user was **permanently uncountable** for every real referrer (SQLite does not enforce the FK by default). Silent lost referrals. | Check the referrer exists before burning the slot |
+| 15 | `config.py` | `int(os.getenv(...))` evaluated while the class body ran | One typo (`SCAN_INTERVAL_HOURS=4h`) raised `ValueError` at import — bricking `main.py`, `cloud_runner.py` **and the whole GitHub Action** | `_int_env()` falls back and prints a warning |
+| 16 | `.github/workflows/auto_radar.yml` | Save-state step ran `git add -f data/seen_cloud.json` with no such file on the very first run | `git add` on a missing pathspec exits non-zero → **red build after a successful post** | Create the files with `[]` first |
+| 17 | `modules/channel_resolver.py` | Junk input was blindly prefixed with `@` | `https://t.me/` became `@https://t.me/`, `-` became `@-`, then failed deep inside `getChat` with a baffling error | Validate against the username shape, else return `""` |
+| 18 | `cloud_runner.load_history()` | Trusted every entry in the history file | A stray int/str would blow up `build_digest()` when it read `h["slug"]` | Drop non-dicts on load |
+| 19 | `referral_bot` + `cloud_runner` | `t.me/share/url?url=…` was built without encoding | Telegram invite links contain `+`, which a query string decodes as a **space** — the share button sent friends a broken link. Titles with `&` truncated the share text. | `urllib.parse.quote(…, safe="")` |
+| 20 | `test_git.sh` | `bad()` printed ❌ but never failed the exit code | Header promises "Exit 0 = a push will work"; a broken repo or rejected auth still exited 0 | `fail=1` + `exit "$fail"` |
+| 21 | `keyword_listener.py` | Returned cleanly when MTProto creds were missing | Exit 0 meant "ran fine" to any supervisor | Returns **2** |
+| 22 | `cloud_runner --dry-run` | Printed `[posted] <repo>` and `posted=1` | A dry run looked exactly like a live post — the same ambiguity behind three "it didn't post" reports | `[dry-run] would post:` and `would_post=` |
+
+Round 2 also proved the pipeline end to end for real: `python3 cloud_runner.py --dry-run`
+fetched live GitHub trending, chose a repo, built the post and the buttons, and touched
+**no** state file (`ls data/` unchanged).
+
+New harness: `tests/stress_extras.py` — 239 checks, offline.
+
+### §27.2 Round 3 — push mechanics, proven against a real remote
+
+| # | Bug | What it did | Fix |
+|---|-----|-------------|-----|
+| 23 | `push_update.sh` success banner | Printed `confirm the run used cron 0 4,10,16 * * *` (the workflow says `17 4,10,16`) and promised "Next post lands at 07:00 / 13:00 / 19:00 EAT" from GitHub's own schedule — the schedule that has **never fired** for this repo. Every failed push ended on advice that was wrong twice. | Banner now points at a manual dispatch plus the Worker cron (`/cron-run`), and the consistency test fails if any script mentions a cron other than the one in the workflow. |
+
+`push_update.sh` was executed end to end against a throwaway bare repo before being
+documented: pull-with-rebase, sync, preflight, tests, commit, push. The remote ended up with
+`VERSION=1.10.3`, both workflows tracked, 55 files, and **no** `.env`, `.venv`, `__pycache__`,
+`*.pyc`, `*.db` or `*.session`.

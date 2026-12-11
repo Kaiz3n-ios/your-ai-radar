@@ -42,9 +42,21 @@ def _gh_headers() -> dict:
 
 
 def _stars_to_int(text: str) -> int:
-    """'15,187' -> 15187, 'N/A' -> 0. Used for the quality filter."""
-    digits = re.sub(r"[^0-9]", "", str(text or ""))
-    return int(digits) if digits else 0
+    """'15,187' -> 15187, '12.5k' -> 12500, '1.2M' -> 1200000, 'N/A' -> 0.
+
+    The naive `re.sub(r"[^0-9]", "", ...)` version turned "12.5k" into 125 and
+    silently failed the MIN_STARS gate on popular repos.
+    """
+    raw = str(text or "").strip().replace(",", "").replace("\u00a0", "")
+    match = re.match(r"^([0-9]*\.?[0-9]+)\s*([kmb]?)", raw, re.I)
+    if not match:
+        return 0
+    try:
+        num = float(match.group(1))
+    except ValueError:
+        return 0
+    mult = {"k": 1_000, "m": 1_000_000, "b": 1_000_000_000}.get(match.group(2).lower(), 1)
+    return int(num * mult)
 
 
 def _matches_ai_niche(text: str) -> bool:
@@ -214,7 +226,12 @@ def format_telegram_post(item: DiscoveredItem, channel_username: str) -> str:
     Rotates the footer CTA (1 in 3 posts asks for a forward) so it doesn't become wallpaper.
     """
     safe_title = html.escape(item.title)
-    body = item.summary or item.description
+    body = (item.summary or item.description or "").strip()
+    # Telegram hard-caps a message at 4096 chars and returns 400 above it, which
+    # would fail the whole post. Truncate the body, never the structure.
+    MAX_BODY = 700
+    if len(body) > MAX_BODY:
+        body = body[: MAX_BODY - 1].rstrip() + "…"
     safe_desc = html.escape(body)
     safe_who = html.escape(item.who_for)
     safe_lang = html.escape(item.language)

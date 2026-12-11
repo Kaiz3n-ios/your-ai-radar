@@ -148,4 +148,25 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    # Answer --help/--version BEFORE loading .env or touching the network, so a
+    # dead token can never turn `main.py --help` into a TelegramUnauthorizedError.
+    import sys as _sys
+
+    _args = _sys.argv[1:]
+    if any(a in ("-h", "--help") for a in _args):
+        print(
+            "usage: main.py\n\n"
+            "  Runs the Telegram bot (Engines 1 & 2) in the foreground.\n"
+            "  Configure with .env (see .env.example) or run ./set_secrets.sh.\n\n"
+            "  airadar start|stop|status|logs|doctor   manage it as a service\n"
+            "  python3 verify_setup.py                full offline check\n"
+            "  python3 cloud_runner.py --dry-run      one-shot radar, no posting\n"
+        )
+        _sys.exit(0)
+    if "--version" in _args:
+        from pathlib import Path as _P
+
+        print(_P(__file__).with_name("VERSION").read_text(encoding="utf-8").strip())
+        _sys.exit(0)
+
     asyncio.run(main())

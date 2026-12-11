@@ -102,6 +102,16 @@ class Database:
             return None
 
         with self._connect() as conn:
+            # The referrer must exist BEFORE we burn the invited user's single
+            # slot: referral_joins.invited_user_id is UNIQUE, so inserting a row
+            # for an unknown referrer made that user uncountable for everyone
+            # else, forever (SQLite does not enforce the foreign key by default).
+            referrer = conn.execute(
+                "SELECT 1 FROM users WHERE user_id = ?", (referrer_user_id,)
+            ).fetchone()
+            if not referrer:
+                return None
+
             existing = conn.execute(
                 "SELECT 1 FROM referral_joins WHERE invited_user_id = ?",
                 (invited_user_id,),

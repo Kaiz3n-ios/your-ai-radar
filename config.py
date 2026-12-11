@@ -1,4 +1,5 @@
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from dotenv import load_dotenv
@@ -7,6 +8,26 @@ from modules.channel_resolver import is_numeric_id
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
+
+
+def _int_env(name: str, default: int) -> int:
+    """Read an int from the environment without ever raising.
+
+    A typo like SCAN_INTERVAL_HOURS=4h used to raise ValueError while the class
+    body was being evaluated, which took down main.py, cloud_runner.py and the
+    whole GitHub Action at import time. A bad value now falls back loudly.
+    """
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        print(
+            f"⚠️  {name}={raw!r} is not a whole number — using {default}",
+            file=sys.stderr,
+        )
+        return default
 
 
 def _parse_list(val: str) -> list[str]:
@@ -18,7 +39,7 @@ def _parse_list(val: str) -> list[str]:
 @dataclass
 class Settings:
     bot_token: str = os.getenv("BOT_TOKEN", "")
-    admin_user_id: int = int(os.getenv("ADMIN_USER_ID", "0") or "0")
+    admin_user_id: int = _int_env("ADMIN_USER_ID", 0)
     # Accepts a numeric id (-100...) OR a public @username OR a t.me link.
     # The real numeric id is resolved at startup by modules/channel_resolver.py,
     # so you never have to hunt for -100... manually.
@@ -29,15 +50,15 @@ class Settings:
     target_channel_username: str = os.getenv("TARGET_CHANNEL_USERNAME", "").strip()
     # Filled in automatically after resolution (0 until then).
     target_channel_id: int = field(
-        default_factory=lambda: int(os.getenv("TARGET_CHANNEL_ID", "0") or "0")
+        default_factory=lambda: _int_env("TARGET_CHANNEL_ID", 0)
         if is_numeric_id(os.getenv("TARGET_CHANNEL_ID", "0"))
         else 0
     )
 
     approval_mode: bool = os.getenv("APPROVAL_MODE", "true").lower() in ("true", "1", "yes")
-    scan_interval_hours: int = int(os.getenv("SCAN_INTERVAL_HOURS", "4") or "4")
+    scan_interval_hours: int = _int_env("SCAN_INTERVAL_HOURS", 4)
 
-    required_invites: int = int(os.getenv("REQUIRED_INVITES_FOR_VAULT", "3") or "3")
+    required_invites: int = _int_env("REQUIRED_INVITES_FOR_VAULT", 3)
     vault_reward_url: str = os.getenv("VAULT_REWARD_URL", "https://example.com/vault")
     vault_reward_title: str = os.getenv(
         "VAULT_REWARD_TITLE", "The Ultimate Free AI Repos & Prompts Vault"
@@ -60,7 +81,7 @@ class Settings:
             return False
         return url.startswith(("http://", "https://", "tg://"))
 
-    tg_api_id: int = int(os.getenv("TG_API_ID", "0") or "0")
+    tg_api_id: int = _int_env("TG_API_ID", 0)
     tg_api_hash: str = os.getenv("TG_API_HASH", "").strip()
     watch_groups: list[str] = field(
         default_factory=lambda: _parse_list(os.getenv("WATCH_GROUPS", ""))

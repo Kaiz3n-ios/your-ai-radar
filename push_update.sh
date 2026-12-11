@@ -198,6 +198,8 @@ fi
 
 echo ""
 echo "🎉 v$HEAD_VER is on GitHub. Next:"
-echo "   1. Actions tab → confirm the run used cron 0 4,10,16 * * *"
+echo "   1. Actions → AI Repo Radar → Run workflow (mode: auto) — proves the pipeline"
 echo "   2. Actions → LLM Key Check → Run workflow → expect gemini-3.5-flash-lite: ok"
-echo "   3. Next post lands at 07:00 / 13:00 / 19:00 EAT"
+# GitHub's built-in schedule: has never fired for this repo, so do not promise it.
+echo "   3. Real 3-posts-a-day timing comes from the Worker cron (17 4,10,16 * * *),"
+echo "      which dispatches this workflow:  curl '<worker>/cron-run?key=<WEBHOOK_SECRET>'"

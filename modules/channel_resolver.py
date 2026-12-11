@@ -43,7 +43,13 @@ def normalize_target(value: str | int | None) -> str:
     if re.fullmatch(r"-?\d{5,}", text):
         return text
 
-    return "@" + text.lstrip("@")
+    # Anything else is meant to be a @username. Validate it, because a typo
+    # such as "@", "-" or "https://t.me/" used to become "@@"/"@-"/"@https://t.me/"
+    # and then fail deep inside getChat with a baffling error.
+    candidate = "@" + text.lstrip("@")
+    if not re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{2,}", candidate):
+        return ""
+    return candidate
 
 
 def is_numeric_id(value: str | int | None) -> bool:

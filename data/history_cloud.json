@@ -82,5 +82,17 @@
     "summary": "Run a fast, lightweight text-to-speech voice generator directly on your CPU without needing heavy internet servers or expensive cloud GPUs.",
     "description": "Trending community launch on Hacker News (89 dev comments).",
     "ts": "2026-12-31T12:22:55+00:00"
+  },
+  {
+    "key": "hn:51102137",
+    "title": "Trapman \u2013 Endless honeypot maze for AI attack agents like ARTEX",
+    "url": "https://github.com/colombo-77/trapman",
+    "stars": "200 pts",
+    "stars_int": 200,
+    "language": "Show HN Launch",
+    "source": "hackernews",
+    "summary": "Trap attackers with an endless maze of fake files and system endpoints. Keep malicious bots busy and study how they try to hack your systems.",
+    "description": "Trending community launch on Hacker News (60 dev comments).",
+    "ts": "2026-12-31T21:52:54+00:00"
   }
 ]

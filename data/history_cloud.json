@@ -1,0 +1,86 @@
+[
+  {
+    "key": "gh:langbot-app/langbot",
+    "title": "langbot-app/LangBot",
+    "url": "https://github.com/langbot-app/LangBot",
+    "stars": "21,485",
+    "stars_int": 0,
+    "language": "Python",
+    "source": "github_trending",
+    "summary": "Build smart chat bots for Discord, Telegram, WeChat, and more. Connect them to AI models and custom workflows easily.",
+    "description": "Production-grade platform for building agentic IM bots - \u751f\u4ea7\u7ea7\u591a\u5e73\u53f0\u667a\u80fd\u673a\u5668\u4eba\u5f00\u53d1\u5e73\u53f0/ Workflow\u3001Agent\u3001\u77e5\u8bc6\u5e93\u7f16\u6392\u3001\u63d2\u4ef6\u7cfb\u7edf / Bots for Discord / Slack / LINE / Telegram / WeChat(\u4f01\u4e1a\u5fae\u4fe1, \u4f01\u5fae\u667a\u80fd\u673a\u5668\u4eba, \u516c\u4f17\u53f7) / \u98de\u4e66 / \u9489\u9489 / QQ / Matrix e.g. Integrated with ChatGPT(GPT), DeepSeek, Dify, n8n, Langflow, Coze, Claude, Gemini, GLM, Ollama, SiliconFlow, Kimi, openclaw / hermes agent, Multica",
+    "ts": "2026-12-10T18:04:59+00:00"
+  },
+  {
+    "key": "hn:50533270",
+    "title": "TrnRT \u2013 An open-source LLM inference engine for AWS Trainium",
+    "url": "https://github.com/RunanywhereAI/trnrt",
+    "stars": "54 pts",
+    "stars_int": 54,
+    "language": "Show HN Launch",
+    "source": "hackernews",
+    "summary": "Run large AI models on AWS Trainium chips with this open-source engine designed for fast and efficient text generation.",
+    "description": "Trending community launch on Hacker News (8 dev comments).",
+    "ts": "2026-12-11T06:56:07+00:00"
+  },
+  {
+    "key": "gh:magnitudedev/magnitude",
+    "title": "magnitudedev/magnitude",
+    "url": "https://github.com/magnitudedev/magnitude",
+    "stars": "16,882",
+    "stars_int": 0,
+    "language": "Rust",
+    "source": "github_trending",
+    "summary": "Run massive AI models on your everyday Mac or PC by splitting them across your graphics card, system memory, and storage drive.",
+    "description": "Open source inference engine that spreads models across your GPU, RAM, and SSD so they run on everyday Macs and PCs. Works on Apple Silicon, NVIDIA, AMD, Intel, or just a CPU.",
+    "ts": "2026-12-11T07:25:05+00:00"
+  },
+  {
+    "key": "gh:mksglu/context-mode",
+    "title": "mksglu/context-mode",
+    "url": "https://github.com/mksglu/context-mode",
+    "stars": "36,009",
+    "stars_int": 0,
+    "language": "JavaScript",
+    "source": "github_trending",
+    "summary": "Keep massive tool outputs out of your coding assistant's memory so it runs faster and cheaper. Saves up to 99 percent of space using local search and sandboxing.",
+    "description": "Free, local plugin that keeps tool output out of your coding agent's context window. Sandbox and SQLite FTS5 search, 99% fewer bytes in context. Works with Claude Code, Codex, Pi, OMP, OpenCode, Gemini CLI, Copilot CLI and 4 more agents. Zero telemetry.",
+    "ts": "2026-12-11T07:26:33+00:00"
+  },
+  {
+    "key": "gh:forcedotcom/sf-skills",
+    "title": "forcedotcom/sf-skills",
+    "url": "https://github.com/forcedotcom/sf-skills",
+    "stars": "1,411",
+    "stars_int": 0,
+    "language": "Python",
+    "source": "github_trending",
+    "summary": "Use pre-built digital assistant skills from Salesforce to create custom applications faster with any AI tool.",
+    "description": "Salesforce's curated collection of agent skills for building applications. Optimized for Agentforce Vibes, compatible with all AI tools.",
+    "ts": "2026-12-11T07:28:31+00:00"
+  },
+  {
+    "key": "gh:ccch1mneyyy/dsh-go",
+    "title": "ccch1mneyyy/dsh-Go",
+    "url": "https://github.com/ccch1mneyyy/dsh-Go",
+    "stars": "46,286",
+    "stars_int": 46286,
+    "language": "Dart",
+    "source": "github_search",
+    "summary": "Run a powerful AI directly on your phone or use it to remote control your computer.",
+    "description": "dsh-go \u2014 DeepSeek Harness \u88c5\u8fdb\u53e3\u888b\uff1a\u624b\u673a\u672c\u673a\u8fd0\u884c\uff0c\u4e5f\u80fd\u9065\u63a7\u4f60\u7684\u7535\u8111\u3002",
+    "ts": "2026-12-11T16:17:24+00:00"
+  },
+  {
+    "key": "hn:51104266",
+    "title": "Kanti TTS \u2013 254KB CPU-Only, Open-Source Neural TTS Model",
+    "url": "https://kantiai.com/",
+    "stars": "249 pts",
+    "stars_int": 249,
+    "language": "Show HN Launch",
+    "source": "hackernews",
+    "summary": "Run a fast, lightweight text-to-speech voice generator directly on your CPU without needing heavy internet servers or expensive cloud GPUs.",
+    "description": "Trending community launch on Hacker News (89 dev comments).",
+    "ts": "2026-12-31T12:22:55+00:00"
+  }
+]

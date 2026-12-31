@@ -282,14 +282,32 @@ export default {
 
     /* ---- public Vault page (no secrets, safe to share) ------------------ */
     if (path === "/vault" || path === "/vault/index.html") {
+      const chUrl = channelUrl(env) || "https://t.me/yourairadar";
+      const chHandle = channelHandle(env) ? "@" + channelHandle(env) : "@yourairadar";
       const html = VAULT_HTML
-        .split("__CHANNEL_URL__").join(channelUrl(env) || "https://t.me")
-        .split("__CHANNEL_HANDLE__").join(channelHandle(env) ? "@" + channelHandle(env) : "our channel");
+        .split("__CHANNEL_URL__").join(chUrl)
+        .split("__CHANNEL_HANDLE__").join(chHandle)
+        .split("https://t.me/yourairadar").join(chUrl)
+        .split("@yourairadar").join(chHandle);
       return new Response(html, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "public, max-age=300",
         },
+      });
+    }
+
+    if (path === "/robots.txt") {
+      return new Response(
+        `User-agent: *\nAllow: /vault\nDisallow: /webhook\nDisallow: /selftest\nDisallow: /setup-webhook\nDisallow: /cron-run\nSitemap: ${url.origin}/sitemap.xml\n`,
+        { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" } }
+      );
+    }
+
+    if (path === "/sitemap.xml") {
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${escapeHtml(url.origin)}/vault</loc><changefreq>daily</changefreq><priority>1.0</priority></url>\n</urlset>\n`;
+      return new Response(xml, {
+        headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "public, max-age=3600" },
       });
     }
 

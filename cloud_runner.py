@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -32,6 +33,8 @@ from modules.channel_resolver import resolve_channel_http
 from modules.llm_reply import JARGON, looks_jargony, parse_llm_reply
 from modules.content_engine import (
     DiscoveredItem,
+    _stars_to_int,
+    canonical_repo_key,
     fetch_fresh_github_ai_repos,
     fetch_github_trending,
     fetch_hackernews_ai_gems,
@@ -105,6 +108,9 @@ def recent_history_keys(history: list[dict], days: int = 14) -> set[str]:
             continue
         if ts >= cutoff:
             keys.add(key)
+            canon = canonical_repo_key(str(entry.get("url", "")))
+            if canon:
+                keys.add(canon)
     return keys
 
 
@@ -327,12 +333,6 @@ async def summarize(item: DiscoveredItem) -> tuple[str, str]:
     return _summarise_reply(text)
 
 
-JARGON = (
-    "inference", "transformer", "gradient", "embedding", "quantized", "fine-tune",
-    "finetune", "quantization", "orchestration", "agentic", "vectorstore",
-)
-
-
 def _summarise_reply(text: str) -> tuple[str, str]:
     """Keep the jargon warning here, delegating the parsing to modules.llm_reply."""
     summary, who_for = parse_llm_reply(text)
@@ -380,17 +380,37 @@ async def discover(forced_source: str | None = None) -> tuple[list[DiscoveredIte
 
 
 # ================================================================== Telegram
-def build_keyboard(item: DiscoveredItem, bot_username: str, affine: tuple[str, str]) -> list:
+def _public_channel_handle(channel_username: str) -> str:
+    raw = str(channel_username or "").strip().lstrip("@")
+    if not raw or raw.lower() in {"yourchannel", "youraichannel", "dryrun"}:
+        return ""
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,}", raw):
+        return raw
+    return ""
+
+
+def build_keyboard(
+    item: DiscoveredItem,
+    bot_username: str,
+    affine: tuple[str, str],
+    share_target: str = "",
+) -> list:
     aff_text, aff_url = affine
+    # Share the Telegram channel/post URL (not raw GitHub) so forwards actually
+    # bring new subscribers to the channel.
+    target = share_target or item.url
+    share_label = f"Free AI repo worth a look: {item.title}"
+    if share_target and "t.me/" in share_target:
+        share_label = f"Daily free AI repo: {item.title} — join for more"
     # Percent-encode both params. Unencoded, a title containing "&" or "#"
     # truncated the share text, and a URL with "?" leaked its own query.
     share = (
-        "https://t.me/share/url?url=" + quote(item.url, safe="")
-        + "&text=" + quote("Free AI repo worth a look: " + item.title, safe="")
+        "https://t.me/share/url?url=" + quote(target, safe="")
+        + "&text=" + quote(share_label, safe="")
     )
     buttons = [
         [{"text": "📂 Open Repo / Tool", "url": item.url}],
-        [{"text": "📤 Share", "url": share}],
+        [{"text": "📤 Share to Channel / Friends", "url": share}],
     ]
     if bot_username:
         buttons.append(
@@ -422,13 +442,36 @@ async def send(bot_token: str, chat_id, html_text: str, buttons: list, dry: bool
         return data
 
 
+async def update_reply_markup(bot_token: str, chat_id, message_id: int, buttons: list) -> None:
+    """Best-effort update of inline keyboard (e.g. pointing Share at the exact post URL)."""
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(
+                f"https://api.telegram.org/bot{bot_token}/editMessageReplyMarkup",
+                json={
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "reply_markup": {"inline_keyboard": buttons},
+                },
+            )
+            data = r.json()
+            if not data.get("ok"):
+                print(f"[warn] editMessageReplyMarkup skipped: {data.get('description')}")
+    except Exception as exc:
+        print(f"[warn] editMessageReplyMarkup skipped ({exc.__class__.__name__})")
+
+
 # ==================================================================== digest
-def build_digest(history: list[dict], channel: str) -> str:
+def build_digest(history: list[dict], channel: str, bot_username: str = "") -> str:
     week_ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
     recent = []
     for h in history:
+        if not isinstance(h, dict):
+            continue
         try:
-            ts = dt.datetime.fromisoformat(h.get("ts", ""))
+            ts = dt.datetime.fromisoformat(str(h.get("ts", "")))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=dt.timezone.utc)
         except Exception:
             continue
         if ts >= week_ago:
@@ -436,8 +479,12 @@ def build_digest(history: list[dict], channel: str) -> str:
     if len(recent) < 2:
         return ""   # a one-item "roundup" is not worth a post
 
-    recent.sort(key=lambda h: h.get("stars_int", 0), reverse=True)
+    recent.sort(
+        key=lambda h: int(h.get("stars_int") or 0) or _stars_to_int(str(h.get("stars", ""))),
+        reverse=True,
+    )
     top = recent[:DIGEST_TOP_N]
+    safe_channel = html.escape(channel)
     lines = [
         "🗞 <b>THIS WEEK IN FREE AI</b>",
         "",
@@ -445,20 +492,29 @@ def build_digest(history: list[dict], channel: str) -> str:
         "",
     ]
     for idx, h in enumerate(top, 1):
-        title = h.get("title", "?")
-        url = h.get("url", "")
-        stars = h.get("stars", "")
-        summary = (h.get("summary") or h.get("description") or "").strip()
+        title = html.escape(str(h.get("title", "?")))
+        url = html.escape(str(h.get("url", "")))
+        stars = html.escape(str(h.get("stars", "")))
+        summary = (str(h.get("summary") or h.get("description") or "")).strip()
         if len(summary) > 110:
             summary = summary[:107].rstrip() + "…"
+        safe_summary = html.escape(summary)
         lines.append(f"{idx}. <b><a href=\"{url}\">{title}</a></b> — ⭐ {stars}")
-        if summary:
-            lines.append(f"   <i>{summary}</i>")
+        if safe_summary:
+            lines.append(f"   <i>{safe_summary}</i>")
+
+    clean_bot = str(bot_username or "").strip().lstrip("@")
+    vault_cta = (
+        f"🎁 <i><a href=\"https://t.me/{html.escape(clean_bot)}?start=vault\">Unlock the Free 132-tool AI Vault</a></i>"
+        if clean_bot
+        else f"🎁 <i>Free 132-tool AI Vault → {safe_channel}</i>"
+    )
     lines += [
         "",
+        "#AI #OpenSource #WeeklyDigest #FreeTools",
         "━━━━━━━━━━━━━━━━━━",
-        f"📤 <i>Forward this roundup to a dev friend → {channel}</i>",
-        "🎁 <i>Free 132-tool AI Vault → /start</i>",
+        f"📤 <i>Forward this roundup to a dev friend → {safe_channel}</i>",
+        vault_cta,
     ]
     return "\n".join(lines)
 
@@ -539,7 +595,7 @@ async def main() -> None:
     # ---- digest mode needs no scraping -----------------------------------
     if args.digest:
         history = load_history()
-        text = build_digest(history, channel_username)
+        text = build_digest(history, channel_username, bot_username)
         if not text:
             print("[digest] nothing posted in the last 7 days — skipping")
             return
@@ -560,6 +616,9 @@ async def main() -> None:
         print(f"[channel] {channel_target} -> {channel_id}")
     else:
         channel_id = "@dryrun"
+
+    public_handle = _public_channel_handle(channel_username)
+    channel_share_url = f"https://t.me/{public_handle}" if public_handle else ""
 
     global STYLE_BRIEF
     if args.harvest or STYLE_CHANNELS:
@@ -630,7 +689,8 @@ async def main() -> None:
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             for item in items:
-                if item.item_key in seen:
+                canon_key = canonical_repo_key(item.url)
+                if item.item_key in seen or (canon_key and canon_key in seen):
                     print(f"[skip] {item.title}: already posted")
                     continue
 
@@ -651,15 +711,29 @@ async def main() -> None:
                         print(f"[llm] {item.summary[:70]}…")
 
                 html_text = format_telegram_post(item, channel_username)
-                await send(
+                sent_resp = await send(
                     bot_token,
                     channel_id,
                     html_text,
-                    build_keyboard(item, bot_username, (aff_text, aff_url)),
+                    build_keyboard(item, bot_username, (aff_text, aff_url), share_target=channel_share_url),
                     args.dry_run,
                 )
 
+                # Once Telegram gives us the message_id, point the Share button directly
+                # at this channel post so forwards send friends straight to the channel.
+                msg_id = (sent_resp.get("result") or {}).get("message_id")
+                if not args.dry_run and public_handle and isinstance(msg_id, int):
+                    post_url = f"https://t.me/{public_handle}/{msg_id}"
+                    await update_reply_markup(
+                        bot_token,
+                        channel_id,
+                        msg_id,
+                        build_keyboard(item, bot_username, (aff_text, aff_url), share_target=post_url),
+                    )
+
                 seen.add(item.item_key)
+                if canon_key:
+                    seen.add(canon_key)
                 history.append(
                     {
                         "key": item.item_key,

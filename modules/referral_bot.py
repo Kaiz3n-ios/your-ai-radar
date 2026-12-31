@@ -27,16 +27,18 @@ async def ensure_channel_id(bot: Bot) -> int:
     return resolved
 
 
-def build_post_keyboard(repo_url: str, bot_username: str = "") -> InlineKeyboardMarkup:
+def build_post_keyboard(repo_url: str, bot_username: str = "", share_target: str = "") -> InlineKeyboardMarkup:
     """
     Builds inline buttons under every channel post:
     1. Direct link to the GitHub Repo / AI Tool
-    2. Viral Vault Hook (drives channel readers into the Referral Bot!)
-    3. Optional Monetization / Affiliate CTA button
+    2. Share button (targets the channel/post URL when provided so forwards grow subscribers)
+    3. Viral Vault Hook (drives channel readers into the Referral Bot!)
+    4. Optional Monetization / Affiliate CTA button
     """
     # Telegram invite links contain "+", which decodes as a SPACE inside a query
     # string, so the shared link arrived broken. Encode it.
-    share_url = "https://t.me/share/url?url=" + quote(repo_url, safe="")
+    target = share_target or repo_url
+    share_url = "https://t.me/share/url?url=" + quote(target, safe="")
     rows = [
         [InlineKeyboardButton(text="📂 Open Repo / Tool", url=repo_url)],
         [InlineKeyboardButton(text="📤 Share", url=share_url)],

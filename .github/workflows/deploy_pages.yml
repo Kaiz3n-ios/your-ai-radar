@@ -1,0 +1,65 @@
+name: Deploy SEO Vault to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "build_vault.py"
+      - "vault/**"
+      - "data/history_cloud.json"
+      - ".github/workflows/deploy_pages.yml"
+  schedule:
+    - cron: "47 17 * * *"   # Daily refresh of Latest Radar Drops, sitemap lastmod & RSS feed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Pull latest history from radar-state branch
+        run: |
+          if git fetch --depth=1 origin radar-state:refs/remotes/origin/radar-state 2>/dev/null; then
+            mkdir -p data
+            git show origin/radar-state:data/history_cloud.json > data/history_cloud.json 2>/dev/null || true
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Rebuild Vault HTML, sitemap.xml, feed.xml, robots.txt, llms.txt & OG image
+        run: python3 build_vault.py
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: vault
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 5
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

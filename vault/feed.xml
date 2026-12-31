@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Your Ai Radar — Daily Free AI Repos</title>
+    <link>https://kaiz3n-ios.github.io/your-ai-radar/</link>
+    <description>Daily free open-source AI GitHub repos, local LLM tools, free API tiers, and Show HN launches curated by @yourairadar.</description>
+    <language>en-us</language>
+    <lastBuildDate>Thu, 31 Dec 2026 08:28:32 +0000</lastBuildDate>
+    <atom:link href="https://kaiz3n-ios.github.io/your-ai-radar/feed.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>ccch1mneyyy/dsh-Go</title>
+      <link>https://github.com/ccch1mneyyy/dsh-Go</link>
+      <guid isPermaLink="false">gh:ccch1mneyyy/dsh-go</guid>
+      <pubDate>Fri, 11 Dec 2026 16:17:24 +0000</pubDate>
+      <description>Run a powerful AI directly on your phone or use it to remote control your computer. (Stars/Traction: 46,286 · Stack: Dart) — via @yourairadar: https://t.me/yourairadar</description>
+    </item>
+    <item>
+      <title>forcedotcom/sf-skills</title>
+      <link>https://github.com/forcedotcom/sf-skills</link>
+      <guid isPermaLink="false">gh:forcedotcom/sf-skills</guid>
+      <pubDate>Fri, 11 Dec 2026 07:28:31 +0000</pubDate>
+      <description>Use pre-built digital assistant skills from Salesforce to create custom applications faster with any AI tool. (Stars/Traction: 1,411 · Stack: Python) — via @yourairadar: https://t.me/yourairadar</description>
+    </item>
+    <item>
+      <title>mksglu/context-mode</title>
+      <link>https://github.com/mksglu/context-mode</link>
+      <guid isPermaLink="false">gh:mksglu/context-mode</guid>
+      <pubDate>Fri, 11 Dec 2026 07:26:33 +0000</pubDate>
+      <description>Keep massive tool outputs out of your coding assistant&#x27;s memory so it runs faster and cheaper. Saves up to 99 percent of space using local search and sandboxing. (Stars/Traction: 36,009 · Stack: JavaScript) — via @yourairadar: https://t.me/yourairadar</description>
+    </item>
+    <item>
+      <title>magnitudedev/magnitude</title>
+      <link>https://github.com/magnitudedev/magnitude</link>
+      <guid isPermaLink="false">gh:magnitudedev/magnitude</guid>
+      <pubDate>Fri, 11 Dec 2026 07:25:05 +0000</pubDate>
+      <description>Run massive AI models on your everyday Mac or PC by splitting them across your graphics card, system memory, and storage drive. (Stars/Traction: 16,882 · Stack: Rust) — via @yourairadar: https://t.me/yourairadar</description>
+    </item>
+    <item>
+      <title>TrnRT – An open-source LLM inference engine for AWS Trainium</title>
+      <link>https://github.com/RunanywhereAI/trnrt</link>
+      <guid isPermaLink="false">hn:50533270</guid>
+      <pubDate>Fri, 11 Dec 2026 06:56:07 +0000</pubDate>
+      <description>Run large AI models on AWS Trainium chips with this open-source engine designed for fast and efficient text generation. (Stars/Traction: 54 pts · Stack: Show HN Launch) — via @yourairadar: https://t.me/yourairadar</description>
+    </item>
+    <item>
+      <title>langbot-app/LangBot</title>
+      <link>https://github.com/langbot-app/LangBot</link>
+      <guid isPermaLink="false">gh:langbot-app/langbot</guid>
+      <pubDate>Thu, 10 Dec 2026 18:04:59 +0000</pubDate>
+      <description>Build smart chat bots for Discord, Telegram, WeChat, and more. Connect them to AI models and custom workflows easily. (Stars/Traction: 21,485 · Stack: Python) — via @yourairadar: https://t.me/yourairadar</description>
+    </item>
+  </channel>
+</rss>

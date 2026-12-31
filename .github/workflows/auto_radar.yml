@@ -72,6 +72,51 @@ jobs:
       - name: Install lightweight scraper dependencies
         run: pip install httpx beautifulsoup4
 
+      # -------------------------------------------------- restore state (branch-protection safe)
+      # `main` has a PR-only ruleset, so pushing state straight to main fails with GH013
+      # and causes every subsequent cron run to repost the exact same repos.
+      # State therefore lives on a dedicated `radar-state` branch, merged with main's seed files.
+      - name: Restore dedupe + history state
+        run: |
+          STATE_BRANCH="radar-state"
+          mkdir -p data
+          [ -f data/seen_cloud.json ] || echo '[]' > data/seen_cloud.json
+          [ -f data/history_cloud.json ] || echo '[]' > data/history_cloud.json
+          if git fetch --depth=1 origin "${STATE_BRANCH}:refs/remotes/origin/${STATE_BRANCH}" 2>/dev/null; then
+            echo "[state] fetched origin/${STATE_BRANCH}"
+            git show "origin/${STATE_BRANCH}:data/seen_cloud.json" > /tmp/remote_seen.json 2>/dev/null || echo '[]' > /tmp/remote_seen.json
+            git show "origin/${STATE_BRANCH}:data/history_cloud.json" > /tmp/remote_history.json 2>/dev/null || echo '[]' > /tmp/remote_history.json
+            python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          def load_list(path):
+              try:
+                  d = json.loads(Path(path).read_text(encoding="utf-8"))
+                  return d if isinstance(d, list) else []
+              except Exception:
+                  return []
+
+          seen = {k for k in load_list("data/seen_cloud.json") if isinstance(k, str)}
+          seen |= {k for k in load_list("/tmp/remote_seen.json") if isinstance(k, str)}
+          Path("data/seen_cloud.json").write_text(json.dumps(sorted(seen)[-2000:], indent=2), encoding="utf-8")
+
+          merged = {}
+          for item in load_list("data/history_cloud.json") + load_list("/tmp/remote_history.json"):
+              if not isinstance(item, dict):
+                  continue
+              k = item.get("key") or item.get("url") or ""
+              ts = str(item.get("ts") or "")
+              id_key = (k, ts)
+              merged[id_key] = item
+          hist = sorted(merged.values(), key=lambda e: str(e.get("ts") or ""))[-100:]
+          Path("data/history_cloud.json").write_text(json.dumps(hist, indent=2), encoding="utf-8")
+          print(f"[state] merged seed + {len(load_list('/tmp/remote_seen.json'))} remote seen -> {len(seen)} seen, {len(hist)} history")
+          PY
+          else
+            echo "[state] no origin/${STATE_BRANCH} yet — seeding from main"
+          fi
+
       # ---------------------------------------------------------------- digest
       - name: Post weekly digest (Sundays only)
         if: github.event.schedule == '23 17 * * 0' || github.event.inputs.mode == 'digest'
@@ -120,6 +165,7 @@ jobs:
       - name: Save dedupe + history back to repo
         if: always()          # a failed post must not cost us the dedupe file
         run: |
+          STATE_BRANCH="radar-state"
           git config user.name "ai-radar-bot"
           git config user.email "bot@users.noreply.github.com"
           mkdir -p data
@@ -128,21 +174,48 @@ jobs:
           # into a red build. Create them empty (the format is a JSON list).
           [ -f data/seen_cloud.json ] || echo '[]' > data/seen_cloud.json
           [ -f data/history_cloud.json ] || echo '[]' > data/history_cloud.json
-          # -f because data/* is gitignored except these two files; without it
-          # the add fails silently and dedupe never persists (the duplicate-post bug)
-          git add -f data/seen_cloud.json data/history_cloud.json
-          if [ -z "$(git ls-files data/)" ]; then
-            echo "::error::dedupe state is not tracked by git — check .gitignore"
-            exit 1
+          cp data/seen_cloud.json /tmp/new_seen.json
+          cp data/history_cloud.json /tmp/new_history.json
+
+          WT=/tmp/radar-state-wt
+          rm -rf "$WT"
+          git worktree prune || true
+          if git show-ref --verify --quiet "refs/remotes/origin/${STATE_BRANCH}"; then
+            git worktree add -B "${STATE_BRANCH}" "$WT" "origin/${STATE_BRANCH}"
+          else
+            git worktree add --detach "$WT"
+            (cd "$WT" && git checkout --orphan "${STATE_BRANCH}" && git rm -rf . >/dev/null 2>&1 || true)
           fi
-          if git diff --staged --quiet; then
-            echo "no state change to commit"
-            exit 0
-          fi
-          git commit -m "chore(state): update seen repos + post history"
-          # a human push can land between our checkout and this push; don't lose state
-          if ! git push; then
-            echo "push rejected — rebasing onto the newer remote and retrying"
-            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
-            git push || echo "::warning::state not saved this run (post was still published)"
-          fi
+
+          mkdir -p "$WT/data"
+          cp /tmp/new_seen.json "$WT/data/seen_cloud.json"
+          cp /tmp/new_history.json "$WT/data/history_cloud.json"
+          status=0
+          (
+            set -e
+            cd "$WT"
+            git config user.name "ai-radar-bot"
+            git config user.email "bot@users.noreply.github.com"
+            # -f because data/* is gitignored except these two files; without it
+            # the add fails silently and dedupe never persists (the duplicate-post bug)
+            git add -f data/seen_cloud.json data/history_cloud.json
+            if [ -z "$(git ls-files data/)" ]; then
+              echo "::error::dedupe state is not tracked by git — check .gitignore"
+              exit 1
+            fi
+            if git diff --staged --quiet; then
+              echo "no state change to commit"
+              exit 0
+            fi
+            git commit -m "chore(state): update seen repos + post history"
+            if ! git push origin "${STATE_BRANCH}"; then
+              echo "push rejected — rebasing onto the newer remote and retrying"
+              git pull --rebase --autostash origin "${STATE_BRANCH}" || true
+              if ! git push origin "${STATE_BRANCH}"; then
+                echo "::error::failed to save dedupe state to ${STATE_BRANCH} — duplicate posts would follow!"
+                exit 1
+              fi
+            fi
+          ) || status=$?
+          git worktree remove "$WT" || true
+          exit "$status"

@@ -11,11 +11,29 @@ HN_HITS_PER_PAGE = int(os.getenv("HN_HITS_PER_PAGE", "10"))
 
 AI_KEYWORDS = {
     "ai", "llm", "gpt", "agent", "agents", "rag", "ollama", "mcp", "openai",
-    "claude", "anthropic", "deepseek", "qwen", "llama", "mistral", "diffusion",
-    "tts", "whisper", "voice", "vision", "ocr", "prompt", "embedding", "vector",
-    "neural", "transformer", "fine-tune", "finetune", "copilot", "cursor", "automation",
-    "langchain", "llamaindex", "vllm", "comfyui", "open-source", "inference", "chatbot",
+    "claude", "anthropic", "deepseek", "qwen", "llama", "mistral", "gemini",
+    "diffusion", "tts", "whisper", "voice", "vision", "ocr", "prompt",
+    "embedding", "vector", "neural", "transformer", "fine-tune", "finetune",
+    "copilot", "cursor", "codex", "automation", "langchain", "llamaindex",
+    "vllm", "comfyui", "open-source", "inference", "chatbot", "reasoning",
+    "multimodal", "workflow", "eval", "evals", "coding-agent",
 }
+
+_GITHUB_REPO_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/.*|\?.*|#.*)?$",
+    re.I,
+)
+
+
+def canonical_repo_key(url: str) -> str:
+    """Return 'gh:owner/repo' (lowercased) when url points to a GitHub repo, else ''."""
+    m = _GITHUB_REPO_RE.match(str(url or "").strip())
+    if not m:
+        return ""
+    owner, repo = m.group(1).lower(), m.group(2).lower()
+    if owner in {"topics", "trending", "explore", "marketplace", "settings", "features", "search"}:
+        return ""
+    return f"gh:{owner}/{repo}"
 
 
 @dataclass
@@ -67,7 +85,7 @@ def _matches_ai_niche(text: str) -> bool:
     if tokens & AI_KEYWORDS:
         return True
     lowered = text.lower()
-    return any(kw in lowered for kw in ("machine learning", "deep learning", "text-to-", "local ai"))
+    return any(kw in lowered for kw in ("machine learning", "deep learning", "text-to-", "local ai", "speech-to-text"))
 
 
 async def fetch_github_trending(limit: int = 8) -> list[DiscoveredItem]:
@@ -102,6 +120,7 @@ async def fetch_github_trending(limit: int = 8) -> list[DiscoveredItem]:
 
         star_links = article.select("a.Link--muted")
         stars = star_links[0].get_text(strip=True) if star_links else "N/A"
+        stars_int = _stars_to_int(stars)
 
         today_el = article.select_one("span.d-inline-block.float-sm-right")
         stars_today = today_el.get_text(" ", strip=True) if today_el else ""
@@ -120,6 +139,7 @@ async def fetch_github_trending(limit: int = 8) -> list[DiscoveredItem]:
                 stars=stars,
                 language=language,
                 stars_today=stars_today,
+                stars_int=stars_int,
             )
         )
         if len(items) >= limit:
@@ -179,13 +199,16 @@ async def fetch_fresh_github_ai_repos(limit: int = 5, max_age_days: int = 120) -
 async def fetch_hackernews_ai_gems(limit: int = 4, max_age_days: int = 7) -> list[DiscoveredItem]:
     """
     Queries the 100% free Algolia Hacker News API for 'Show HN' AI tools & repos.
+    Uses `tags=show_hn` without a broken boolean query string (Algolia treats
+    parentheses/OR literally inside `query=` with quoted phrases, returning 0 hits).
     """
+    cutoff = int((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=max_age_days)).timestamp())
+    per_page = max(HN_HITS_PER_PAGE, 30)
     api_url = (
-        "https://hn.algolia.com/api/v1/search_by_date"
-        "?query=%22Show%20HN%22%20(AI%20OR%20LLM%20OR%20Open%20Source)"
-        "&tags=story"
-        f"&numericFilters=points>{HN_MIN_POINTS},created_at_i>{int((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=max_age_days)).timestamp())}"
-        f"&hitsPerPage={HN_HITS_PER_PAGE}"
+        "https://hn.algolia.com/api/v1/search"
+        "?tags=show_hn"
+        f"&numericFilters=points>{HN_MIN_POINTS},created_at_i>{cutoff}"
+        f"&hitsPerPage={per_page}"
     )
     items: list[DiscoveredItem] = []
 
@@ -217,6 +240,7 @@ async def fetch_hackernews_ai_gems(limit: int = 4, max_age_days: int = 7) -> lis
                 stars=f"{points} pts",
                 language="Show HN Launch",
                 stars_int=int(points or 0),
+                created_at=(hit.get("created_at") or "")[:10],
             )
         )
         if len(items) >= limit:
@@ -226,11 +250,42 @@ async def fetch_hackernews_ai_gems(limit: int = 4, max_age_days: int = 7) -> lis
     return items
 
 
+def build_hashtags(item: DiscoveredItem) -> str:
+    """Return 3-4 clean searchable Telegram hashtags for discovery."""
+    tags: list[str] = ["#AI", "#OpenSource"]
+    blob = f"{item.title} {item.description} {item.summary} {item.language}".lower()
+
+    topic_map = [
+        (("agent", "agents", "agentic"), "#AIAgents"),
+        (("mcp",), "#MCP"),
+        (("rag", "vector"), "#RAG"),
+        (("ollama", "local", "gguf", "llama.cpp"), "#LocalAI"),
+        (("tts", "voice", "whisper", "speech", "audio"), "#VoiceAI"),
+        (("copilot", "cursor", "codex", "coding", "code editor"), "#CodingAI"),
+        (("ocr", "vision", "image", "video", "diffusion", "comfyui"), "#GenAI"),
+    ]
+    for keywords, tag in topic_map:
+        if any(k in blob for k in keywords) and tag not in tags:
+            tags.append(tag)
+            break
+
+    if item.source == "hackernews":
+        tags.append("#ShowHN")
+    else:
+        lang = re.sub(r"[^A-Za-z0-9]", "", item.language or "")
+        if lang and lang.lower() not in {"opensource", "multilang", "showhnlaunch"}:
+            tags.append(f"#{lang}")
+        else:
+            tags.append("#GitHub")
+
+    return " ".join(tags[:4])
+
+
 def format_telegram_post(item: DiscoveredItem, channel_username: str) -> str:
     """
     Formats a discovered repo or AI tool into a clean, high-retention Telegram HTML post.
     Uses an LLM summary when available, otherwise the repo description.
-    Rotates the footer CTA (1 in 3 posts asks for a forward) so it doesn't become wallpaper.
+    Includes searchable hashtags and rotates the footer CTA (1 in 3 asks for a forward).
     """
     safe_title = html.escape(item.title)
     body = (item.summary or item.description or "").strip()
@@ -244,6 +299,7 @@ def format_telegram_post(item: DiscoveredItem, channel_username: str) -> str:
     safe_lang = html.escape(item.language)
     safe_stars = html.escape(item.stars)
     safe_channel = html.escape(channel_username)
+    hashtags = build_hashtags(item)
 
     if item.source.startswith("github"):
         badge = "🔥 <b>TRENDING FREE AI REPO</b>"
@@ -272,6 +328,7 @@ def format_telegram_post(item: DiscoveredItem, channel_username: str) -> str:
         f"{who_line}"
         f"{stats_line}\n\n"
         f"🔗 <b>Repo / Link:</b> {html.escape(item.url)}\n"
+        f"{hashtags}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"{footer}"
     )

@@ -2,7 +2,7 @@
 
 **132 hand-picked, genuinely free resources** — GitHub repos, free LLM API tiers, local-model runtimes, agent frameworks, prompt libraries, self-hosted tools and free 24/7 hosting.
 
-> Every link points to the official project page or repository. No paid placements, no affiliate links.
+> Daily free AI repo drops on Telegram: **[@yourairadar](https://t.me/yourairadar)** · Web Vault: **[https://kaiz3n-ios.github.io/your-ai-radar](https://kaiz3n-ios.github.io/your-ai-radar/)**
 
 **Contents**
 
@@ -241,4 +241,4 @@ Push Vault users into a free email list (Listmonk/Ghost) and monetize the list l
 
 ---
 
-*Built with the AI Telegram Growth Suite — free to share, remix and host anywhere.*
+*Built with [Your Ai Radar](https://github.com/Kaiz3n-ios/your-ai-radar) — follow [@yourairadar](https://t.me/yourairadar) for daily drops.*

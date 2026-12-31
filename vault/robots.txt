@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://kaiz3n-ios.github.io/your-ai-radar/sitemap.xml

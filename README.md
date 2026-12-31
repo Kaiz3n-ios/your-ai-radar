@@ -1,18 +1,27 @@
-# AI Radar
+# AI Radar — Free Open-Source AI Repo Radar & 132-Tool Vault
 
-A free, self-hosted Telegram radar for fast-rising open-source AI projects. AI Radar watches GitHub Trending, GitHub's public Search API, and Hacker News (`Show HN`), filters for AI/LLM/dev-tool relevance, deduplicates across runs, and publishes one post at a time. It runs on GitHub Actions or a Cloudflare Worker cron, so an always-on machine isn't required.
+[![Telegram Channel](https://img.shields.io/badge/Telegram-@yourairadar-26A5E4?logo=telegram&logoColor=white)](https://t.me/yourairadar)
+[![Vault Bot](https://img.shields.io/badge/Bot-@yourairadarbot-4ade9b?logo=telegram&logoColor=black)](https://t.me/yourairadarbot?start=vault)
+[![Free AI Vault](https://img.shields.io/badge/Free%20AI%20Vault-132%20Tools-5b8cff)](https://kaiz3n-ios.github.io/your-ai-radar/)
+[![RSS Feed](https://img.shields.io/badge/RSS-Daily%20Drops-f2c45a?logo=rss&logoColor=black)](https://kaiz3n-ios.github.io/your-ai-radar/feed.xml)
+
+A free, self-hosted Telegram radar for fast-rising open-source AI projects. AI Radar watches GitHub Trending, GitHub's public Search API, and Hacker News (`Show HN`), filters for AI/LLM/dev-tool relevance, deduplicates across runs (including canonical GitHub repo URLs on a branch-protection-safe `radar-state` branch), and publishes one post at a time. It runs on GitHub Actions or a Cloudflare Worker cron, so an always-on machine isn't required.
+
+- **Live Telegram Channel:** [https://t.me/yourairadar](https://t.me/yourairadar) (3 fresh AI repos daily + Sunday digest)
+- **Live Vault Bot:** [https://t.me/yourairadarbot](https://t.me/yourairadarbot?start=vault)
+- **Live Free AI Vault (SEO directory + RSS + `llms.txt`):** [https://kaiz3n-ios.github.io/your-ai-radar/](https://kaiz3n-ios.github.io/your-ai-radar/) ([`ULTIMATE_AI_VAULT.md`](ULTIMATE_AI_VAULT.md))
 
 Optional components add a referral-gated AI Vault and a read-only keyword listener.
 
 ## What's included
 
-**Engine 1 — repo radar.** `modules/content_engine.py` + `cloud_runner.py` fetch candidates from three sources, apply a quality gate (stars, description length, freshness, README presence), and format a Telegram HTML post with share and unlock buttons. Dedupe state is kept in `data/seen_cloud.json` in the cloud and SQLite locally. The local `main.py` orchestrator also supports an approval mode that sends drafts to your DM before posting; the cloud runner posts automatically.
+**Engine 1 — repo radar.** `modules/content_engine.py` + `cloud_runner.py` fetch candidates from three sources, apply a quality gate (stars, description length, freshness, README presence), and format a Telegram HTML post with searchable hashtags, a post-level share button (driving forwards back to the channel), and unlock buttons. Cloud dedupe state is persisted to the dedicated `radar-state` branch so PR-only branch protection on `main` never blocks state updates; `data/seen_cloud.json` acts as seed state and SQLite handles local runs. The local `main.py` orchestrator also supports an approval mode that sends drafts to your DM before posting; the cloud runner posts automatically.
 
 **Engine 2 — referral & Vault bot.** `modules/referral_bot.py` (local polling) or `cloudflare-worker/worker.js` (webhook) mints per-user invite links, tracks verified joins, and unlocks the Vault after a configurable number of invites. The Worker version needs no always-on machine.
 
 **Engine 3 — keyword listener (optional).** `keyword_listener.py` uses a single read-only Telethon account to watch public AI/Python/OSS groups for high-intent questions and alerts you to reply manually. It cannot post.
 
-**The Vault.** `ULTIMATE_AI_VAULT.md` and `vault/index.html` contain 132 free resources; regenerate both with `python3 build_vault.py`.
+**The Vault & SEO assets.** `ULTIMATE_AI_VAULT.md` and `vault/` (`index.html`, `robots.txt`, `sitemap.xml`, `feed.xml`, `llms.txt`, `og-image.svg`) contain 132 free resources plus the latest daily radar drops; regenerate everything with `python3 build_vault.py`.
 
 ## Requirements
 

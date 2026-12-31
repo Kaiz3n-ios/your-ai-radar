@@ -7,11 +7,23 @@ Builds the two Vault deliverables from a single data source:
 Run:  python3 build_vault.py
 """
 
+import datetime as dt
 import html
 import json
+import os
+from email.utils import format_datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+HISTORY_FILE = ROOT / "data" / "history_cloud.json"
+DEFAULT_SITE_URL = os.getenv("SITE_URL", "https://kaiz3n-ios.github.io/your-ai-radar").rstrip("/")
+DEFAULT_CHANNEL_HANDLE = os.getenv("CHANNEL_HANDLE", "@yourairadar").strip()
+if DEFAULT_CHANNEL_HANDLE and not DEFAULT_CHANNEL_HANDLE.startswith("@"):
+    DEFAULT_CHANNEL_HANDLE = "@" + DEFAULT_CHANNEL_HANDLE
+DEFAULT_CHANNEL_URL = f"https://t.me/{DEFAULT_CHANNEL_HANDLE.lstrip('@')}"
+DEFAULT_BOT_USERNAME = os.getenv("BOT_USERNAME", "yourairadarbot").strip().lstrip("@")
+DEFAULT_BOT_URL = f"https://t.me/{DEFAULT_BOT_USERNAME}?start=vault"
+DEFAULT_REPO_URL = "https://github.com/Kaiz3n-ios/your-ai-radar"
 
 # ---------------------------------------------------------------------------
 # VAULT DATA — every entry verified as a real, public, free-to-use resource.
@@ -339,15 +351,134 @@ def esc(s: str) -> str:
     return html.escape(s, quote=True)
 
 
+def load_recent_drops(limit: int = 12) -> list[dict]:
+    if not HISTORY_FILE.exists():
+        return []
+    try:
+        raw = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return []
+    except Exception:
+        return []
+    items = [e for e in raw if isinstance(e, dict) and e.get("title") and e.get("url")]
+    items.sort(key=lambda e: str(e.get("ts") or ""), reverse=True)
+    return items[:limit]
+
+
+def build_json_ld(total: int, drops: list[dict]) -> str:
+    item_list = [
+        {
+            "@type": "ListItem",
+            "position": idx,
+            "name": name,
+            "url": url,
+            "description": desc,
+        }
+        for idx, (_, name, url, desc) in enumerate(VAULT, 1)
+    ]
+    faqs = [
+        (
+            "What are the best free local LLM tools in 2026?",
+            "Popular free local AI runtimes include Ollama, llama.cpp, LM Studio, Jan, Open WebUI, vLLM, and GPT4All — all linked in the Local AI section of this vault.",
+        ),
+        (
+            "Where can I get free AI API keys without a credit card?",
+            "Google AI Studio (Gemini), Groq, Cerebras, OpenRouter (:free models), GitHub Models, Mistral La Plateforme, and Cloudflare Workers AI all offer free tiers to prototype AI apps.",
+        ),
+        (
+            "How do I get daily trending open-source AI GitHub repos?",
+            f"Join {DEFAULT_CHANNEL_HANDLE} on Telegram ({DEFAULT_CHANNEL_URL}) for 3 curated free AI GitHub repo drops every day plus a Sunday weekly roundup, or subscribe to the RSS feed.",
+        ),
+    ]
+    graph = {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "WebSite",
+                "name": "Your Ai Radar — Free AI Vault",
+                "url": f"{DEFAULT_SITE_URL}/",
+                "description": f"{total} free AI GitHub repos, free LLM APIs, local AI tools, agent frameworks, and daily trending AI drops.",
+                "potentialAction": {
+                    "@type": "SearchAction",
+                    "target": f"{DEFAULT_SITE_URL}/?q={{search_term_string}}",
+                    "query-input": "required name=search_term_string",
+                },
+            },
+            {
+                "@type": "CollectionPage",
+                "name": f"The Ultimate Free AI Vault — {total} Free AI Tools, Repos & APIs (2026)",
+                "url": f"{DEFAULT_SITE_URL}/",
+                "description": f"Curated directory of {total} free open-source AI tools, local LLM runners, free API tiers, coding copilots, RAG stacks, and prompt libraries.",
+                "inLanguage": "en",
+                "isPartOf": {"@type": "WebSite", "url": f"{DEFAULT_SITE_URL}/"},
+                "dateModified": (drops[0].get("ts", "")[:10] if drops and drops[0].get("ts") else dt.date.today().isoformat()),
+                "mainEntity": {
+                    "@type": "ItemList",
+                    "numberOfItems": total,
+                    "itemListElement": item_list[:50],
+                },
+            },
+            {
+                "@type": "FAQPage",
+                "mainEntity": [
+                    {
+                        "@type": "Question",
+                        "name": q,
+                        "acceptedAnswer": {"@type": "Answer", "text": a},
+                    }
+                    for q, a in faqs
+                ],
+            },
+        ],
+    }
+    return json.dumps(graph, ensure_ascii=False).replace("</", "<\\/")
+
+
 def build_html() -> str:
     grouped = {c: [e[1:] for e in VAULT if e[0] == c] for c in CATEGORY_ORDER}
     total = len(VAULT)
+    drops = load_recent_drops(limit=6)
+    latest_date = (
+        drops[0].get("ts", "")[:10]
+        if drops and drops[0].get("ts")
+        else dt.date.today().isoformat()
+    )
 
     nav = "\n".join(
         f'<a class="navchip" href="#cat-{i}" data-jump>{CATEGORY_META[c][0]} {esc(c)} '
         f'<span class="navcount">{len(grouped[c])}</span></a>'
         for i, c in enumerate(CATEGORY_ORDER)
     )
+
+    drops_html = ""
+    if drops:
+        drop_cards = []
+        for d in drops:
+            title = esc(str(d.get("title", "")))
+            url = esc(str(d.get("url", "")))
+            summary = esc(str(d.get("summary") or d.get("description") or "").strip()[:180])
+            stars = esc(str(d.get("stars") or ""))
+            lang = esc(str(d.get("language") or "Open Source"))
+            day = esc(str(d.get("ts") or "")[:10])
+            drop_cards.append(f"""
+        <article class="drop-card">
+          <div class="card-top">
+            <h3><a href="{url}" target="_blank" rel="noopener">{title}</a></h3>
+            <span class="host">{day}</span>
+          </div>
+          <p>{summary}</p>
+          <div class="drop-meta"><span>⭐ {stars}</span><span>{lang}</span></div>
+        </article>""")
+        drops_html = f"""
+    <section class="section" id="latest-drops">
+      <div class="sec-head">
+        <h2><span class="ico">📡</span> Latest Daily Radar Drops</h2>
+        <a class="count" href="feed.xml">RSS feed →</a>
+      </div>
+      <p class="blurb">Fresh open-source AI repos automatically discovered and posted to <a href="{esc(DEFAULT_CHANNEL_URL)}" target="_blank" rel="noopener" style="color:var(--acc)">{esc(DEFAULT_CHANNEL_HANDLE)}</a>. Updated {esc(latest_date)}.</p>
+      <div class="grid">{''.join(drop_cards)}
+      </div>
+    </section>"""
 
     sections = []
     for i, cat in enumerate(CATEGORY_ORDER):
@@ -381,6 +512,15 @@ def build_html() -> str:
 
     data_json = json.dumps(
         [{"c": c, "n": n, "u": u, "d": d} for c, n, u, d in VAULT], ensure_ascii=False
+    ).replace("</", "<\\/")
+    json_ld = build_json_ld(total, drops)
+    og_image_url = f"{DEFAULT_SITE_URL}/og-image.svg"
+    canonical_url = f"{DEFAULT_SITE_URL}/"
+    favicon_uri = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b1220'/%3E%3Ccircle cx='32' cy='32' r='18' fill='none' stroke='%234ade9b' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%235b8cff'/%3E%3C/svg%3E"
+    page_title = f"The Ultimate Free AI Vault — {total} Free AI Tools, Repos & APIs (2026)"
+    page_desc = (
+        f"Curated directory of {total} genuinely free AI GitHub repos, free LLM API keys, "
+        "local AI runners, AI agents, RAG stacks, and prompt libraries — plus daily AI drops on Telegram."
     )
 
     return f"""<!DOCTYPE html>
@@ -388,8 +528,27 @@ def build_html() -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Ultimate Free AI Vault — {total} Tools, Repos &amp; Prompts (2026)</title>
-<meta name="description" content="A curated vault of {total} genuinely free AI GitHub repos, free LLM APIs, local AI tools, agents and prompt libraries — plus a monetization playbook.">
+<title>{esc(page_title)}</title>
+<meta name="description" content="{esc(page_desc)}">
+<meta name="keywords" content="free AI tools, open source AI, free LLM API keys, local LLM, Ollama, AI agents, GitHub AI repos, MCP servers, RAG tools, free AI vault, 2026">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#07090f">
+<link rel="canonical" href="{esc(canonical_url)}">
+<link rel="icon" type="image/svg+xml" href="{favicon_uri}">
+<link rel="alternate" type="application/rss+xml" title="Your Ai Radar — Daily Free AI Repos" href="feed.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Your Ai Radar">
+<meta property="og:title" content="{esc(page_title)}">
+<meta property="og:description" content="{esc(page_desc)}">
+<meta property="og:url" content="{esc(canonical_url)}">
+<meta property="og:image" content="{esc(og_image_url)}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{esc(page_title)}">
+<meta name="twitter:description" content="{esc(page_desc)}">
+<meta name="twitter:image" content="{esc(og_image_url)}">
+<script type="application/ld+json">{json_ld}</script>
 <style>
   *,*::before,*::after{{box-sizing:border-box}}
   :root{{
@@ -407,7 +566,7 @@ def build_html() -> str:
     line-height:1.62; -webkit-font-smoothing:antialiased;
   }}
   .wrap{{max-width:1180px; margin:0 auto; padding:0 20px 90px}}
-  header.hero{{padding:74px 0 34px; text-align:center}}
+  header.hero{{padding:68px 0 34px; text-align:center}}
   .eyebrow{{
     display:inline-flex; align-items:center; gap:8px; font-size:12.5px; letter-spacing:.14em;
     text-transform:uppercase; color:var(--acc); border:1px solid rgba(74,222,155,.32);
@@ -421,7 +580,20 @@ def build_html() -> str:
     background:linear-gradient(100deg,var(--acc) 8%,#7ce0d0 38%,var(--acc2) 92%);
     -webkit-background-clip:text; background-clip:text; color:transparent;
   }}
-  .sub{{color:var(--mut); font-size:clamp(1rem,1.5vw,1.13rem); max-width:720px; margin:0 auto 26px}}
+  .sub{{color:var(--mut); font-size:clamp(1rem,1.5vw,1.13rem); max-width:720px; margin:0 auto 24px}}
+  .hero-ctas{{display:flex; flex-wrap:wrap; gap:12px; justify-content:center; margin:0 auto 26px}}
+  .btn{{
+    display:inline-block; text-decoration:none; font-weight:700; font-size:14.5px;
+    padding:12px 24px; border-radius:11px; background:linear-gradient(100deg,var(--acc),#39c9c0);
+    color:#04120c; border:0; transition:.16s;
+  }}
+  .btn:hover{{filter:brightness(1.08); transform:translateY(-1px)}}
+  .btn-ghost{{
+    display:inline-block; text-decoration:none; font-weight:600; font-size:14.5px;
+    padding:12px 22px; border-radius:11px; border:1px solid var(--line);
+    background:var(--card); color:var(--txt); transition:.16s;
+  }}
+  .btn-ghost:hover{{border-color:rgba(91,140,255,.65); transform:translateY(-1px)}}
   .stats{{display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-bottom:26px}}
   .stat{{
     background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 17px;
@@ -450,21 +622,27 @@ def build_html() -> str:
   .sec-head{{display:flex; align-items:baseline; justify-content:space-between; gap:14px; flex-wrap:wrap}}
   .sec-head h2{{font-size:clamp(1.28rem,2.4vw,1.62rem); margin:0 0 4px; letter-spacing:-.02em}}
   .sec-head .ico{{margin-right:4px}}
-  .count{{font-size:12px; color:var(--mut); border:1px solid var(--line); border-radius:999px; padding:3px 11px}}
+  .count{{font-size:12px; color:var(--mut); border:1px solid var(--line); border-radius:999px; padding:3px 11px; text-decoration:none}}
   .blurb{{color:var(--mut); font-size:14.5px; margin:6px 0 20px; max-width:760px}}
   .grid{{display:grid; grid-template-columns:repeat(auto-fill,minmax(285px,1fr)); gap:13px}}
-  .card{{
+  .card,.drop-card{{
     background:linear-gradient(180deg,var(--card2),var(--card)); border:1px solid var(--line);
     border-radius:14px; padding:15px 16px; transition:.18s;
   }}
-  .card:hover{{transform:translateY(-2px); border-color:rgba(91,140,255,.5); box-shadow:0 14px 34px -18px rgba(0,0,0,.9)}}
+  .drop-card{{border-color:rgba(74,222,155,.28)}}
+  .card:hover,.drop-card:hover{{transform:translateY(-2px); border-color:rgba(91,140,255,.5); box-shadow:0 14px 34px -18px rgba(0,0,0,.9)}}
   .card-top{{display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:6px}}
-  .card h3{{font-size:15.5px; margin:0; letter-spacing:-.01em}}
-  .card h3 a{{color:var(--txt); text-decoration:none}}
-  .card h3 a:hover{{color:var(--acc)}}
+  .card h3,.drop-card h3{{font-size:15.5px; margin:0; letter-spacing:-.01em}}
+  .card h3 a,.drop-card h3 a{{color:var(--txt); text-decoration:none}}
+  .card h3 a:hover,.drop-card h3 a:hover{{color:var(--acc)}}
   .host{{font-size:11px; color:#61708a; font-family:ui-monospace,Menlo,Consolas,monospace; white-space:nowrap}}
-  .card p{{margin:0; font-size:13.4px; color:#a7b4c8; line-height:1.58}}
+  .card p,.drop-card p{{margin:0; font-size:13.4px; color:#a7b4c8; line-height:1.58}}
+  .drop-meta{{display:flex; gap:12px; margin-top:10px; font-size:12px; color:#7fe3b8}}
   .empty{{display:none; text-align:center; color:var(--mut); padding:34px 0; font-size:15px}}
+  .faq-grid{{display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:13px}}
+  .faq-item{{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px}}
+  .faq-item h3{{margin:0 0 6px; font-size:15px; color:var(--txt)}}
+  .faq-item p{{margin:0; font-size:13.4px; color:#a7b4c8}}
   .mono-wrap{{
     background:linear-gradient(180deg,rgba(242,196,90,.09),rgba(16,22,35,.7));
     border:1px solid rgba(242,196,90,.26); border-radius:18px; padding:26px 24px; margin-top:14px;
@@ -481,49 +659,70 @@ def build_html() -> str:
   }}
   .cta h2{{margin:0 0 8px; font-size:1.4rem}}
   .cta p{{color:var(--mut); margin:0 auto 18px; max-width:560px; font-size:14.5px}}
-  .btn{{
-    display:inline-block; text-decoration:none; font-weight:700; font-size:14.5px;
-    padding:12px 24px; border-radius:11px; background:linear-gradient(100deg,var(--acc),#39c9c0);
-    color:#04120c; border:0;
-  }}
-  .btn:hover{{filter:brightness(1.08)}}
   footer{{margin-top:52px; text-align:center; color:#5d6b82; font-size:12.5px; line-height:1.9}}
   footer a{{color:#8294ae}}
   @media (max-width:560px){{
-    header.hero{{padding:52px 0 26px}} .wrap{{padding:0 15px 70px}}
-    .grid{{grid-template-columns:1fr}}
+    header.hero{{padding:48px 0 26px}} .wrap{{padding:0 15px 70px}}
+    .grid,.faq-grid{{grid-template-columns:1fr}}
   }}
 </style>
 </head>
-<body>
+<body id="top">
 <div class="wrap">
 
   <header class="hero">
-    <span class="eyebrow">● Curated for AI builders · Updated 2026</span>
+    <span class="eyebrow">● Curated by {esc(DEFAULT_CHANNEL_HANDLE)} · Updated {esc(latest_date)}</span>
     <h1>The Ultimate <span class="grad">Free AI Vault</span></h1>
-    <p class="sub">{total} hand-picked GitHub repos, free API keys, local-model runtimes, agent frameworks and
-    prompt libraries — every single one free to use today, plus the playbook to turn them into income.</p>
+    <p class="sub">{total} hand-picked GitHub repos, free LLM API keys, local-model runtimes, agent frameworks and
+    prompt libraries — every single one free to use today, plus daily trending AI drops on Telegram.</p>
+
+    <div class="hero-ctas">
+      <a class="btn" href="{esc(DEFAULT_CHANNEL_URL)}" target="_blank" rel="noopener">📢 Join {esc(DEFAULT_CHANNEL_HANDLE)} — Daily Free AI Drops</a>
+      <a class="btn-ghost" href="{esc(DEFAULT_BOT_URL)}" target="_blank" rel="noopener">🎁 Open Free Vault Bot</a>
+    </div>
 
     <div class="stats">
       <div class="stat"><b>{total}</b> resources</div>
       <div class="stat"><b>{len(CATEGORY_ORDER)}</b> categories</div>
       <div class="stat"><b>$0</b> to start</div>
-      <div class="stat"><b>6</b> monetization channels</div>
+      <div class="stat"><b>3x/day</b> live radar drops</div>
     </div>
 
     <div class="searchbox">
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
         <circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line>
       </svg>
-      <input id="q" type="search" placeholder="Search {total} tools… try 'rag', 'video', 'free api', 'telegram'" autocomplete="off">
+      <input id="q" type="search" aria-label="Search free AI tools" placeholder="Search {total} tools… try 'rag', 'video', 'free api', 'telegram'" autocomplete="off">
     </div>
 
-    <nav class="cats">{nav}</nav>
+    <nav class="cats" aria-label="Categories">{nav}</nav>
   </header>
 
+  <main>
+  {drops_html}
   <div id="sections">{''.join(sections)}
   </div>
   <p class="empty" id="empty">No matches. Try a shorter keyword.</p>
+
+  <section class="section" id="faq">
+    <div class="sec-head">
+      <h2><span class="ico">❓</span> Quick Answers</h2>
+    </div>
+    <div class="faq-grid">
+      <div class="faq-item">
+        <h3>What are the best free local LLM tools in 2026?</h3>
+        <p>Start with Ollama, llama.cpp, LM Studio, Jan, Open WebUI, or vLLM — all free, open-source or free-desktop, and linked in the Local AI section above.</p>
+      </div>
+      <div class="faq-item">
+        <h3>Where can I get free AI API keys?</h3>
+        <p>Google AI Studio (Gemini), Groq, Cerebras, OpenRouter free models, GitHub Models, Mistral, and Cloudflare Workers AI all provide free developer tiers.</p>
+      </div>
+      <div class="faq-item">
+        <h3>How do I get daily trending AI repos?</h3>
+        <p>Join <a href="{esc(DEFAULT_CHANNEL_URL)}" target="_blank" rel="noopener" style="color:var(--acc)">{esc(DEFAULT_CHANNEL_HANDLE)}</a> on Telegram for 3 fresh repos daily plus a Sunday digest, or subscribe via <a href="feed.xml" style="color:var(--acc)">RSS</a>.</p>
+      </div>
+    </div>
+  </section>
 
   <div class="mono-wrap">
     <h2>💰 How to actually make money with this</h2>
@@ -537,13 +736,22 @@ def build_html() -> str:
   <div class="cta">
     <h2>Want the daily version?</h2>
     <p>New free AI repos, local tools and free API drops posted every day — no fluff, no paywall.</p>
-    <a class="btn" href="__CHANNEL_URL__">Join __CHANNEL_HANDLE__ →</a>
+    <div class="hero-ctas" style="margin-bottom:0">
+      <a class="btn" href="{esc(DEFAULT_CHANNEL_URL)}" target="_blank" rel="noopener">Join {esc(DEFAULT_CHANNEL_HANDLE)} →</a>
+      <a class="btn-ghost" href="https://t.me/share/url?url={esc(DEFAULT_CHANNEL_URL)}&amp;text=Daily%20free%20AI%20GitHub%20repos%20%26%20132-tool%20Free%20AI%20Vault" target="_blank" rel="noopener">📤 Share Channel</a>
+    </div>
     <p style="margin:14px 0 0"><a href="#top" style="color:#8b98ad;font-size:13px">↑ Back to the top</a></p>
   </div>
+  </main>
 
   <footer>
     Every link points to the official project page or repository. Nothing here is paid placement.<br>
-    Built with the AI Telegram Growth Suite · Free to share, remix and host anywhere.
+    <a href="{esc(DEFAULT_CHANNEL_URL)}" target="_blank" rel="noopener">Telegram {esc(DEFAULT_CHANNEL_HANDLE)}</a> ·
+    <a href="feed.xml">RSS Feed</a> ·
+    <a href="sitemap.xml">Sitemap</a> ·
+    <a href="llms.txt">llms.txt</a> ·
+    <a href="{esc(DEFAULT_REPO_URL)}" target="_blank" rel="noopener">GitHub Source</a><br>
+    Built with Your Ai Radar · Free to share, remix and host anywhere.
   </footer>
 </div>
 
@@ -564,11 +772,18 @@ def build_html() -> str:
       if (hit) shown++;
     }});
     sections.forEach(function (s) {{
+      if (s.id === 'latest-drops' || s.id === 'faq') {{
+        s.style.display = term ? 'none' : '';
+        return;
+      }}
       var any = s.querySelectorAll('.card:not([style*="none"])').length > 0;
       s.style.display = any ? '' : 'none';
     }});
     empty.style.display = shown ? 'none' : 'block';
   }}
+  var params = new URLSearchParams(window.location.search);
+  var initial = params.get('q');
+  if (initial) {{ q.value = initial; run(); }}
   q.addEventListener('input', run);
   q.addEventListener('keydown', function (e) {{ if (e.key === 'Escape') {{ q.value = ''; run(); }} }});
   document.addEventListener('keydown', function (e) {{
@@ -583,6 +798,127 @@ def build_html() -> str:
 """
 
 
+def build_robots() -> str:
+    return "\n".join([
+        "User-agent: *",
+        "Allow: /",
+        f"Sitemap: {DEFAULT_SITE_URL}/sitemap.xml",
+        "",
+    ])
+
+
+def build_sitemap(lastmod: str) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>{esc(DEFAULT_SITE_URL)}/</loc>
+    <lastmod>{esc(lastmod)}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>{esc(DEFAULT_SITE_URL)}/feed.xml</loc>
+    <lastmod>{esc(lastmod)}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+</urlset>
+"""
+
+
+def build_feed(drops: list[dict]) -> str:
+    now_rfc = format_datetime(dt.datetime.now(dt.timezone.utc))
+    items_xml = []
+    for d in drops:
+        title = esc(str(d.get("title", "")))
+        link = esc(str(d.get("url", "")))
+        summary = str(d.get("summary") or d.get("description") or "").strip()
+        stars = str(d.get("stars") or "")
+        lang = str(d.get("language") or "Open Source")
+        desc = esc(f"{summary} (Stars/Traction: {stars} · Stack: {lang}) — via {DEFAULT_CHANNEL_HANDLE}: {DEFAULT_CHANNEL_URL}")
+        ts_raw = str(d.get("ts") or "")
+        try:
+            ts = dt.datetime.fromisoformat(ts_raw)
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=dt.timezone.utc)
+            pub = format_datetime(ts)
+        except Exception:
+            pub = now_rfc
+        guid = esc(str(d.get("key") or d.get("url") or title))
+        items_xml.append(f"""    <item>
+      <title>{title}</title>
+      <link>{link}</link>
+      <guid isPermaLink="false">{guid}</guid>
+      <pubDate>{pub}</pubDate>
+      <description>{desc}</description>
+    </item>""")
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Your Ai Radar — Daily Free AI Repos</title>
+    <link>{esc(DEFAULT_SITE_URL)}/</link>
+    <description>Daily free open-source AI GitHub repos, local LLM tools, free API tiers, and Show HN launches curated by {esc(DEFAULT_CHANNEL_HANDLE)}.</description>
+    <language>en-us</language>
+    <lastBuildDate>{now_rfc}</lastBuildDate>
+    <atom:link href="{esc(DEFAULT_SITE_URL)}/feed.xml" rel="self" type="application/rss+xml" />
+{chr(10).join(items_xml)}
+  </channel>
+</rss>
+"""
+
+
+def build_llms_txt() -> str:
+    grouped = {c: [e[1:] for e in VAULT if e[0] == c] for c in CATEGORY_ORDER}
+    lines = [
+        "# Your Ai Radar — The Ultimate Free AI Vault",
+        "",
+        f"> Curated directory of {len(VAULT)} genuinely free AI GitHub repositories, free LLM API keys, local AI runtimes, agent frameworks, coding copilots, and prompt libraries. Updated daily on Telegram ({DEFAULT_CHANNEL_URL}).",
+        "",
+        "## Links",
+        f"- Web Vault: {DEFAULT_SITE_URL}/",
+        f"- Telegram Channel: {DEFAULT_CHANNEL_URL} ({DEFAULT_CHANNEL_HANDLE})",
+        f"- Free Vault Bot: {DEFAULT_BOT_URL}",
+        f"- Daily RSS Feed: {DEFAULT_SITE_URL}/feed.xml",
+        f"- Open-Source Repo: {DEFAULT_REPO_URL}",
+        "",
+    ]
+    for cat in CATEGORY_ORDER:
+        _, blurb = CATEGORY_META[cat]
+        lines += [f"## {cat}", "", blurb, ""]
+        for name, url, desc in grouped[cat]:
+            lines.append(f"- [{name}]({url}): {desc}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def build_og_svg(total: int) -> str:
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#07090f"/>
+      <stop offset="55%" stop-color="#0d1526"/>
+      <stop offset="100%" stop-color="#081a18"/>
+    </linearGradient>
+    <linearGradient id="acc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4ade9b"/>
+      <stop offset="100%" stop-color="#5b8cff"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="160" cy="90" r="260" fill="#5b8cff" opacity="0.12"/>
+  <circle cx="1050" cy="540" r="280" fill="#4ade9b" opacity="0.10"/>
+  <rect x="70" y="70" width="1060" height="490" rx="28" fill="#101623" stroke="#1e2738" stroke-width="2"/>
+  <rect x="120" y="132" width="320" height="44" rx="22" fill="#4ade9b" fill-opacity="0.14" stroke="#4ade9b" stroke-opacity="0.4"/>
+  <text x="280" y="160" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="18" font-weight="700" fill="#4ade9b" text-anchor="middle" letter-spacing="1.5">DAILY FREE AI RADAR</text>
+  <text x="120" y="278" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="68" font-weight="800" fill="#e8edf7">The Ultimate</text>
+  <text x="120" y="360" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="72" font-weight="800" fill="url(#acc)">Free AI Vault</text>
+  <text x="120" y="428" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="28" fill="#9fb0c8">{total} curated open-source AI repos, free LLM APIs, local AI &amp; agents</text>
+  <text x="120" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24" font-weight="700" fill="#4ade9b">{esc(DEFAULT_CHANNEL_HANDLE)} · t.me/{esc(DEFAULT_CHANNEL_HANDLE.lstrip('@'))}</text>
+  <text x="1080" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="22" fill="#6d7f99" text-anchor="end">2026 Edition</text>
+</svg>
+"""
+
+
 def build_md() -> str:
     grouped = {c: [e[1:] for e in VAULT if e[0] == c] for c in CATEGORY_ORDER}
     out = [
@@ -591,7 +927,7 @@ def build_md() -> str:
         f"**{len(VAULT)} hand-picked, genuinely free resources** — GitHub repos, free LLM API tiers, local-model "
         "runtimes, agent frameworks, prompt libraries, self-hosted tools and free 24/7 hosting.",
         "",
-        "> Every link points to the official project page or repository. No paid placements, no affiliate links.",
+        f"> Daily free AI repo drops on Telegram: **[{DEFAULT_CHANNEL_HANDLE}]({DEFAULT_CHANNEL_URL})** · Web Vault: **[{DEFAULT_SITE_URL}]({DEFAULT_SITE_URL}/)**",
         "",
         "**Contents**",
         "",
@@ -616,16 +952,28 @@ def build_md() -> str:
     out += [
         "---",
         "",
-        "*Built with the AI Telegram Growth Suite — free to share, remix and host anywhere.*",
+        f"*Built with [Your Ai Radar]({DEFAULT_REPO_URL}) — follow [{DEFAULT_CHANNEL_HANDLE}]({DEFAULT_CHANNEL_URL}) for daily drops.*",
         "",
     ]
     return "\n".join(out)
 
 
 def main() -> None:
-    (ROOT / "vault").mkdir(parents=True, exist_ok=True)
-    html_doc = build_html()
-    (ROOT / "vault" / "index.html").write_text(html_doc, encoding="utf-8")
+    vault_dir = ROOT / "vault"
+    vault_dir.mkdir(parents=True, exist_ok=True)
+    drops = load_recent_drops(limit=20)
+    lastmod = (
+        drops[0].get("ts", "")[:10]
+        if drops and drops[0].get("ts")
+        else dt.date.today().isoformat()
+    )
+
+    (vault_dir / "index.html").write_text(build_html(), encoding="utf-8")
+    (vault_dir / "robots.txt").write_text(build_robots(), encoding="utf-8")
+    (vault_dir / "sitemap.xml").write_text(build_sitemap(lastmod), encoding="utf-8")
+    (vault_dir / "feed.xml").write_text(build_feed(drops), encoding="utf-8")
+    (vault_dir / "llms.txt").write_text(build_llms_txt(), encoding="utf-8")
+    (vault_dir / "og-image.svg").write_text(build_og_svg(len(VAULT)), encoding="utf-8")
     (ROOT / "ULTIMATE_AI_VAULT.md").write_text(build_md(), encoding="utf-8")
 
     counts = {}
@@ -634,7 +982,7 @@ def main() -> None:
     print(f"Total resources: {len(VAULT)}")
     for c in CATEGORY_ORDER:
         print(f"  {c:22s} {counts.get(c, 0)}")
-    print("Wrote vault/index.html and ULTIMATE_AI_VAULT.md")
+    print("Wrote vault/{index.html,robots.txt,sitemap.xml,feed.xml,llms.txt,og-image.svg} and ULTIMATE_AI_VAULT.md")
 
 
 if __name__ == "__main__":

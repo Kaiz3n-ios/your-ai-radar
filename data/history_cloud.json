@@ -106,5 +106,17 @@
     "summary": "Search through your local images using text descriptions like cat on sofa, or find words inside pictures using OCR.",
     "description": "Trending community launch on Hacker News (42 dev comments).",
     "ts": "2027-01-01T12:52:08+00:00"
+  },
+  {
+    "key": "gh:mattpocock/skills",
+    "title": "mattpocock/skills",
+    "url": "https://github.com/mattpocock/skills",
+    "stars": "364,700",
+    "stars_int": 364700,
+    "language": "Shell",
+    "source": "github_trending",
+    "summary": "Steal practical engineering skills straight from a top developer's personal AI workspace to level up your own coding output.",
+    "description": "Skills for Real Engineers. Straight from my .agents directory.",
+    "ts": "2027-01-01T22:17:37+00:00"
   }
 ]

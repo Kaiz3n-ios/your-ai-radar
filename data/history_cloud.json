@@ -118,5 +118,17 @@
     "summary": "Steal practical engineering skills straight from a top developer's personal AI workspace to level up your own coding output.",
     "description": "Skills for Real Engineers. Straight from my .agents directory.",
     "ts": "2027-01-01T22:17:37+00:00"
+  },
+  {
+    "key": "gh:nvidia/skillevaluator",
+    "title": "NVIDIA/SkillEvaluator",
+    "url": "https://github.com/NVIDIA/SkillEvaluator",
+    "stars": "6,180",
+    "stars_int": 6180,
+    "language": "Python",
+    "source": "github_trending",
+    "summary": "Test and secure AI add-ons before deployment. Run automated quality checks, find overlapping skills, and measure how they change bot behavior in live tests.",
+    "description": "Multi-tier framework for evaluating AI agent skills and plugins with quality gates, security scanning, harness compatibility checks, semantic overlap detection, synthetic evaluation dataset generation, and live agent evaluation that measures how skills affect agent behavior. Ships reusable CI templates that bring every check to any repository.",
+    "ts": "2027-01-02T11:31:05+00:00"
   }
 ]
